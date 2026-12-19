@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#191a1c" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <title>OFFSCREEN · Виртуальное окно</title>
+    <link rel="icon" href="icon-192.png" />
+    <link rel="apple-touch-icon" href="icon-180.png" />
+    <link rel="manifest" href="manifest.webmanifest" />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <svg class="defs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <symbol id="brand" viewBox="0 0 36 36">
+        <path d="M3 9 23 3v24L3 33zM13 9l20-6v24l-20 6z" stroke-width="2.6" stroke-linejoin="round" />
+      </symbol>
+      <symbol id="head" viewBox="0 0 24 24">
+        <path
+          d="M3 8V5a2 2 0 0 1 2-2h3m8 0h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m8 0h3a2 2 0 0 0 2-2v-3M8 9v1.5M16 9v1.5M12 9v4h-1m-2.5 2.4a5 5 0 0 0 7 0"
+        />
+      </symbol>
+      <symbol id="motion" viewBox="0 0 24 24">
+        <g transform="rotate(28 12 12)">
+          <rect x="7" y="3" width="10" height="18" rx="2.3" />
+          <path d="M11 18.5h2" />
+        </g>
+        <path d="M3.3 11a9 9 0 0 1 4.5-7M21 13a9 9 0 0 1-4.6 7" />
+      </symbol>
+      <symbol id="hybrid" viewBox="0 0 24 24">
+        <path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5" />
+      </symbol>
+      <symbol id="static" viewBox="0 0 24 24">
+        <path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10" />
+      </symbol>
+      <symbol id="video" viewBox="0 0 24 24">
+        <rect x="2" y="5" width="14" height="14" rx="3" />
+        <path d="m16 10 6-4v12l-6-4" />
+      </symbol>
+      <symbol id="settings" viewBox="0 0 24 24">
+        <circle cx="8" cy="7" r="2.5" />
+        <circle cx="16" cy="17" r="2.5" />
+        <path d="M3 7h2.5m5 0H21M3 17h10.5m5 0H21" />
+      </symbol>
+      <symbol id="expand" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5M4 15v5h5m6 0h5v-5" /></symbol>
+      <symbol id="exit" viewBox="0 0 24 24"><path d="M9 4v5H4m16 0h-5V4M9 20v-5H4m16 0h-5v5" /></symbol>
+      <symbol id="target" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="8" />
+        <circle cx="12" cy="12" r="2" />
+        <path d="M12 2v4m0 12v4M2 12h4m12 0h4" />
+      </symbol>
+      <symbol id="info" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="9" />
+        <path d="M12 11v5m0-9v.25" stroke-width="2.15" />
+      </symbol>
+      <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6" /></symbol>
+      <symbol id="mouse" viewBox="0 0 24 24">
+        <rect x="5.5" y="2" width="13" height="20" rx="6.5" />
+        <path d="M12 6v4" />
+      </symbol>
+    </svg>
+    <main
+      id="stage"
+      aria-label="Бетонная комната. Перетаскивайте мышью или пальцем для обзора."
+      tabindex="0"
+    ></main>
+    <div class="vignette"></div>
+    <header>
+      <div class="logo">
+        <svg><use href="#brand" /></svg>OFFSCREEN
+      </div>
+      <nav aria-label="Управление">
+        <button class="round glass" id="help" title="О проекте" aria-label="О проекте">
+          <svg><use href="#info" /></svg>
+        </button>
+        <button class="round glass" id="options" title="Настройки" aria-label="Настройки">
+          <svg><use href="#settings" /></svg>
+        </button>
+        <button class="round glass" id="fullscreen" title="На весь экран" aria-label="На весь экран">
+          <svg><use href="#expand" /></svg>
+        </button>
+      </nav>
+    </header>
+    <div id="message" class="glass" role="status">Загрузка комнаты…</div>
+    <div class="controls">
+      <button id="activate">
+        <svg><use href="#video" /></svg><span>Включить камеру</span>
+      </button>
+      <div class="glass dock" role="group" aria-label="Режим отслеживания">
+        <button data-mode="head" aria-pressed="true">
+          <svg><use href="#head" /></svg>Голова
+        </button>
+        <button data-mode="motion" aria-pressed="false">
+          <svg><use href="#motion" /></svg>Наклон
+        </button>
+        <button data-mode="hybrid" aria-pressed="false">
+          <svg><use href="#hybrid" /></svg>Гибрид
+        </button>
+        <button data-mode="static" aria-pressed="false">
+          <svg><use href="#static" /></svg>Статика
+        </button>
+      </div>
+    </div>
+    <div id="hint">
+      <svg><use href="#mouse" /></svg>Тяните для обзора
+    </div>
+    <button
+      class="glass round"
+      id="center"
+      title="Калибровать по центру"
+      aria-label="Калибровать по центру"
+    >
+      <svg><use href="#target" /></svg>
+    </button>
+    <output class="glass" id="metrics" hidden></output>
+    <dialog id="panel" class="glass">
+      <div class="title">
+        <h1 id="heading">Настройки</h1>
+        <button class="round" id="dismiss" aria-label="Закрыть">
+          <svg><use href="#close" /></svg>
+        </button>
+      </div>
+      <section id="prefs">
+        <div id="sliders"></div>
+        <label
+          >Качество
+          <select id="quality">
+            <option value="1">Экономное</option>
+            <option value="1.5">Среднее</option>
+            <option value="2">Высокое</option>
+          </select></label
+        >
+        <label>Диагностика <input type="checkbox" id="debug" /></label>
+        <button id="reset">Сбросить настройки</button>
+      </section>
+      <section id="about" hidden>
+        <p>
+          OFFSCREEN 0.1 превращает экран в окно. Смещайтесь в сторону и смотрите, как дальняя стена
+          открывается за колоннами.
+        </p>
+        <h2>Калибровка</h2>
+        <p>
+          В настройках укажите расстояние до глаз и ширину окна в сантиметрах. На телефоне измерьте
+          короткую сторону экрана. Сядьте по центру и включите камеру. Для повторной калибровки нажмите
+          <svg><use href="#target" /></svg>.
+        </p>
+        <h2>Режимы</h2>
+        <p>
+          <b>Голова</b> отслеживает положение глаз. Видео обрабатывается на устройстве. После потери лица
+          вид плавно вернётся в центр.
+        </p>
+        <p>
+          <b>Наклон</b> имитирует смещение при поворотах телефона. <b>Гибрид</b> добавляет к камере
+          быструю реакцию датчика. <b>Статика</b> отключает отслеживание.
+        </p>
+        <p>
+          Без датчиков тяните сцену мышью или пальцем. Колесо и щипок меняют расстояние. Для сравнения
+          включите статику.
+        </p>
+        <h2>Установка</h2>
+        <p>
+          На iPhone откройте ссылку по HTTPS в Safari. В меню «Поделиться» выберите «На экран Домой». На
+          ноутбуке используйте установку приложения в браузере.
+        </p>
+        <p id="offline"></p>
+      </section>
+    </dialog>
+    <video id="feed" autoplay playsinline muted></video>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>
