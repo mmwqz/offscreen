@@ -1,7 +1,7 @@
-// Orthogonal stepped shaft. All depths and eye coordinates are in cm.
+// Closed stepped recess. All depths and eye coordinates are in cm.
 // Each cross section has a front rim and four reveals extending away
 // from the glass. Parallel sections stay rectangular under off-axis projection.
-const levels = 17
+const levels = 5
 export function shaft(width, height, distance) {
   const sections = []
   let w = width, h = height
@@ -73,18 +73,80 @@ function reveal(ctx, a, b, side, colors) {
   ctx.fill()
 }
 
+// A solid, matte end panel. Bake its falloff, cast texture and form-tie
+// recesses once at rest, then project it at the back plane on every draw.
+function endPanel(w, h) {
+  const panel = document.createElement('canvas')
+  const scale = Math.min(1.35, 1152 / Math.max(w, h))
+  panel.width = w = Math.max(1, Math.round(w * scale))
+  panel.height = h = Math.max(1, Math.round(h * scale))
+  const ctx = panel.getContext('2d', { alpha: false })
+  const size = Math.min(w, h)
+  let seed = 7026
+  function noise() {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+    return seed / 4294967296
+  }
+  const pixels = ctx.createImageData(w, h)
+  const data = pixels.data
+  const shade = (d) => 30 * Math.exp(-d * 14) + 23 * Math.exp(-d * 120)
+  const sides = Float32Array.from({ length: w }, (_, x) =>
+    shade(x / size) + 0.88 * shade((w - x) / size) + 5 * x / w)
+  for (let y = 0, i = 0; y < h; y++) {
+    const base = 146 + 21 * y / h - 1.24 * shade(y / size) - shade((h - y) / size)
+    for (let x = 0; x < w; x++) {
+      const value = base - sides[x] + (noise() + noise() - 1) * 8
+      data[i++] = value
+      data[i++] = value + 13
+      data[i++] = value + 30
+      data[i++] = 255
+    }
+  }
+  ctx.putImageData(pixels, 0, 0)
+  // Recesses with a shaded upper lip and a pale, light-catching lower edge.
+  const radius = size * 0.014
+  for (const x of [size * 0.14, w - size * 0.14]) {
+    for (const y of [size * 0.14, h - size * 0.14]) {
+      const edge = ctx.createLinearGradient(x, y - radius, x, y + radius)
+      edge.addColorStop(0, '#4e596d')
+      edge.addColorStop(0.55, '#788599')
+      edge.addColorStop(1, '#c9d6e7')
+      ctx.fillStyle = edge
+      ctx.beginPath()
+      ctx.arc(x, y, radius * 1.24, 0, 2 * Math.PI)
+      ctx.fill()
+      const inside = ctx.createLinearGradient(x, y - radius, x, y + radius)
+      inside.addColorStop(0, '#303948')
+      inside.addColorStop(1, '#77869e')
+      ctx.fillStyle = inside
+      ctx.beginPath()
+      ctx.arc(x, y, radius, 0, 2 * Math.PI)
+      ctx.fill()
+    }
+  }
+  return panel
+}
+
 export async function makeRoom(stage) {
   const canvas = document.createElement('canvas')
   const ctx = canvas.getContext('2d', { alpha: false })
   stage.append(canvas)
-  let sections, pixels
+  let sections, pixels, panel
   const shades = Array.from({ length: levels }, (_, i) => palette(i))
   function resize(w, h, cm, quality, distance) {
     const scale = Math.min(window.devicePixelRatio || 1, quality, Math.sqrt(4200000 / (w * h)))
-    canvas.width = Math.round(w * scale)
-    canvas.height = Math.round(h * scale)
+    const key = Math.round(w * scale) + 'x' + Math.round(h * scale)
+    if (key !== panel?.key) {
+      canvas.width = Math.round(w * scale)
+      canvas.height = Math.round(h * scale)
+    }
     pixels = canvas.width / cm
     sections = shaft(cm, canvas.height / pixels, distance)
+    if (panel?.key !== key) {
+      const wall = sections[levels - 1].back
+      const k = pixels * distance / (distance + wall.z)
+      panel = { key, texture: endPanel(wall.w * k, wall.h * k) }
+    }
   }
   function draw(eye) {
     const rect = (s) => project(s, eye, canvas.width, canvas.height, pixels)
@@ -122,9 +184,10 @@ export async function makeRoom(stage) {
       right = Math.min(right, a[2], b[2])
       bottom = Math.min(bottom, a[3], b[3])
       if (right <= left || bottom <= top) break
-      if (i === sections.length - 1) fill(ctx, b, '#1a1c25')
+      if (i === sections.length - 1)
+        ctx.drawImage(panel.texture, b[0], b[1], b[2] - b[0], b[3] - b[1])
     }
     ctx.restore()
   }
-  return { name: 'Шахта', resize, draw }
+  return { name: 'Ниша', resize, draw }
 }

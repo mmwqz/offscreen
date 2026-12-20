@@ -1,5 +1,5 @@
 const prefix = 'offscreen-' + self.registration.scope + '-'
-const version = prefix + '0.5.0'
+const version = prefix + '0.6.0'
 const files = [
   './',
   './index.html',

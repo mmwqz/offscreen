@@ -1,7 +1,7 @@
 import { makeRoom } from './room.js'
 import { camera, motion } from './tracking.js'
 import { EyeTracker, softLimit, clamp, tilt, Calibration, isHandheld, gyroPosition, gyroWidth } from './geometry.js'
-// The gyro-only shaft has its own fixed scale, independent of camera calibration.
+// The gyro-only recess has its own fixed scale, independent of camera calibration.
 const gyroRadius = 36
 const route = () => ['#gyro', '#gyro-test'].includes(location.hash) ? 'motion' : 'head'
 const $ = (id) => document.getElementById(id)
@@ -154,6 +154,7 @@ function resize() {
     'Подстройте ширину так, чтобы отрезок по линейке был ровно ' + length + ' см.'
   room?.resize(w, h, cm, settings.quality, mode === 'motion' ? gyroRadius : settings.distance)
   lastDraw = null
+  renderGyro()
 }
 addEventListener('resize', resize)
 let rotateTimer
@@ -193,6 +194,7 @@ function calibrate() {
   base = null
   calibration.reset()
   normal = basis?.[2]
+  renderGyro()
   manual = zero()
   inertia = zero()
   lastFace = performance.now()
@@ -280,16 +282,30 @@ function onFace(m, t) {
   if (tracker.push(m, base, settings, t)) lastFace = performance.now()
 }
 const cam = camera($('feed'), onFace, fail)
-let lastSensorAt = 0
-let maxWait = 0
-let newSensorSample = false
+let maxDraw = 0
+function drawView(radius, threshold) {
+  const eye = { x: view.x, y: view.y, z: radius + view.z }
+  if (!room || (lastDraw && Math.abs(eye.x - lastDraw.x) <= threshold &&
+    Math.abs(eye.y - lastDraw.y) <= threshold && Math.abs(eye.z - lastDraw.z) <= threshold)) return
+  room.draw(eye)
+  lastDraw = eye
+}
+// Submit the new perspective as soon as the orientation arrives. The
+// compositor still decides when the canvas actually appears on the display.
+function renderGyro() {
+  if (mode !== 'motion' || phase !== 'running' || !basis || !normal) return
+  const angle = screen.orientation?.angle ?? window.orientation ?? 0
+  view = gyroPosition(basis, normal, angle, gyroRadius, settings.gyroGain)
+  drawView(gyroRadius, 0)
+}
 const sensor = motion((a) => {
   basis = a
   normal ??= a[2]
-  if (mode === 'motion') {
-    lastSensorAt = performance.now()
-    newSensorSample = true
+  if (mode === 'motion' && phase === 'running') {
     reads++
+    const start = performance.now()
+    renderGyro()
+    maxDraw = Math.max(maxDraw, performance.now() - start)
   }
 })
 function sync() {
@@ -327,8 +343,7 @@ function stop() {
   cam.stop()
   sensor.stop()
   fingers.clear()
-  reads = maxWait = 0
-  newSensorSample = false
+  reads = maxDraw = 0
   statsTime = performance.now()
   frames = 0
   clearTimeout(hideTimer)
@@ -485,11 +500,7 @@ function limit(v) {
   v.z = clamp(v.z, -settings.distance * 0.46, settings.distance * 0.76)
   return v
 }
-function tick(t) {
-  const dt = clamp((t - lastTick) / 1000, 0, 0.1)
-  lastTick = t
-  const gyro = mode === 'motion'
-  const direct = gyro && phase === 'running'
+function updateView(t, dt) {
   let target = allowed()
     ? {
         x: (manual.x * settings.sensitivity) / 100,
@@ -499,60 +510,48 @@ function tick(t) {
     : zero()
   if (phase === 'running') {
     const angle = screen.orientation?.angle ?? window.orientation ?? 0
-    if (gyro) {
-      if (basis && normal) target = gyroPosition(basis, normal, angle, gyroRadius, settings.gyroGain)
-      if (newSensorSample) {
-        maxWait = Math.max(maxWait, performance.now() - lastSensorAt)
-        newSensorSample = false
-      }
-    } else {
-      if (base && t - lastFace > 550 && !lost) {
-        lost = true
-        showUI()
-        message('Лицо вне кадра. Посмотрите на камеру.', 0)
-      }
-      if (!lost && base) {
-        target = tracker.position(t, settings.sensitivity / 100)
-        if (mode === 'hybrid' && basis && normal) {
-          const turn = tilt(basis, normal, -angle, (settings.distance * settings.gain) / 100)
-          // High-pass tilt only. The camera already sees sustained relative displacement.
-          for (const k of ['x', 'y']) {
-            inertia[k] += (turn[k] - inertia[k]) * (1 - Math.exp(-dt / 0.135))
-            target[k] += 0.52 * (turn[k] - inertia[k])
-          }
+    if (base && t - lastFace > 550 && !lost) {
+      lost = true
+      showUI()
+      message('Лицо вне кадра. Посмотрите на камеру.', 0)
+    }
+    if (!lost && base) {
+      target = tracker.position(t, settings.sensitivity / 100)
+      if (mode === 'hybrid' && basis && normal) {
+        const turn = tilt(basis, normal, -angle, (settings.distance * settings.gain) / 100)
+        // High-pass tilt only. The camera already sees sustained relative displacement.
+        for (const k of ['x', 'y']) {
+          inertia[k] += (turn[k] - inertia[k]) * (1 - Math.exp(-dt / 0.135))
+          target[k] += 0.52 * (turn[k] - inertia[k])
         }
       }
     }
   }
-  if (direct) {
-    // Use the most recent orientation on this paint. No dead zone,
-    // manual drag clamp, prediction or second low-pass filter.
-    view = target
-  } else {
-    if (phase === 'running' && base) {
-      const { w, h, cm } = size()
-      target.x = softLimit(target.x, cm)
-      target.y = softLimit(target.y, (cm * h) / w)
-    } else if (allowed()) limit(target)
-    const easing = lost ? 0.235 : phase !== 'running' ? 0.092
-      : !base ? 0.12 : t - resumeAt < 210 ? 0.078 : 0.021
-    const mix = 1 - Math.exp(-dt / easing)
-    for (const k of ['x', 'y', 'z']) view[k] += (target[k] - view[k]) * mix
-  }
-  const eye = { x: view.x, y: view.y, z: (gyro ? gyroRadius : settings.distance) + view.z }
-  const threshold = direct ? 0 : 0.002
-  if (room && (!lastDraw || ['x', 'y', 'z'].some((k) => Math.abs(eye[k] - lastDraw[k]) > threshold))) {
-    room.draw(eye)
-    lastDraw = eye
-  }
+  if (phase === 'running' && base) {
+    const { w, h, cm } = size()
+    target.x = softLimit(target.x, cm)
+    target.y = softLimit(target.y, (cm * h) / w)
+  } else if (allowed()) limit(target)
+  const easing = lost ? 0.235 : phase !== 'running' ? 0.092
+    : !base ? 0.12 : t - resumeAt < 210 ? 0.078 : 0.021
+  const mix = 1 - Math.exp(-dt / easing)
+  for (const k of ['x', 'y', 'z']) view[k] += (target[k] - view[k]) * mix
+  drawView(mode === 'motion' ? gyroRadius : settings.distance, 0.002)
+}
+function tick(t) {
+  const dt = clamp((t - lastTick) / 1000, 0, 0.1)
+  lastTick = t
+  const gyro = mode === 'motion'
+  if (!gyro || phase !== 'running') updateView(t, dt)
   frames++
   if (t - statsTime >= 800) {
+    const eye = lastDraw || { x: 0, y: 0, z: gyroRadius }
     const hz = (n) => Math.round((n * 1000) / (t - statsTime))
     if (!$('metrics').hidden && gyro) {
       const deg = Math.atan2(Math.hypot(view.x, view.y), eye.z) * 180 / Math.PI
       $('metrics').textContent = 'Кадры ' + hz(frames) + ' Гц · Датчик ' + hz(reads) + ' Гц\n' +
         'Наклон сцены ' + deg.toFixed(1) + '° · ' + settings.gyroGain + '%\n' +
-        (reads ? 'До отрисовки ≤ ' + Math.ceil(maxWait) + ' мс' : 'Ожидание данных')
+        (reads ? 'Расчёт и Canvas ≤ ' + (Math.ceil(maxDraw * 10) / 10) + ' мс' : 'Ожидание данных')
     } else if (settings.debug)
       $('metrics').textContent =
         (room?.name || '…') +
@@ -563,7 +562,7 @@ function tick(t) {
         ' Гц\n' +
         ['x', 'y', 'z'].map((k) => k.toUpperCase() + ' ' + eye[k].toFixed(1)).join('  ') +
         ' см'
-    frames = reads = maxWait = 0
+    frames = reads = maxDraw = 0
     statsTime = t
   }
   requestAnimationFrame(tick)
