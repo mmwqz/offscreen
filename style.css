@@ -421,3 +421,99 @@ option {
     letter-spacing: 1.5px;
   }
 }
+#light {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  transition:
+    background-color 1.6s ease,
+    opacity 1s;
+  opacity: 0;
+}
+#light::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: #090a0d;
+  opacity: var(--shade, 0);
+  transition: opacity 1.6s;
+}
+#reticle {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  width: 48px;
+  height: 48px;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  background: conic-gradient(#f7fbff var(--arc, 0deg), #ffffff36 0);
+  border-radius: 50%;
+  box-shadow: 0 2px 18px #0005;
+}
+#reticle::after {
+  content: '';
+  position: absolute;
+  inset: 3px;
+  border-radius: 50%;
+  background: radial-gradient(circle, #fff 0 4px, #17191c 4.5px);
+}
+.vignette {
+  background: linear-gradient(180deg, #0b0c0f55, transparent 17%, transparent 78%, #06060960);
+}
+header,
+.controls,
+#center,
+.vignette {
+  transition: opacity 0.55s;
+}
+body.clear :is(header, .controls, #center, .vignette) {
+  opacity: 0;
+  pointer-events: none;
+}
+body.clear :is(nav, .controls button) {
+  pointer-events: none;
+}
+.dock:has(button:nth-child(2):last-child) {
+  width: auto;
+}
+.dock:has(button:nth-child(2):last-child) button {
+  min-width: 100px;
+}
+@media (max-height: 460px) {
+  #message {
+    max-width: 76vw;
+    font-size: 12px;
+  }
+  #metrics {
+    top: 12px;
+  }
+}
+.guide {
+  background: #ffffff0b;
+  border-radius: 12px;
+  margin: 7px 0;
+  padding: 12px;
+  color: #ced1d6;
+  text-align: center;
+}
+.guide small {
+  font-size: 12px;
+  line-height: 1.35;
+  display: block;
+}
+#ruler {
+  margin: 1px auto 10px;
+  height: 12px;
+  position: relative;
+  border-inline: 1px solid #fff;
+  background: linear-gradient(transparent 5px, white 5px 6px, transparent 6px);
+}
+#ruler::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  width: 1px;
+  height: 7px;
+  top: 2px;
+  background: #fff;
+}

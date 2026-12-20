@@ -1,5 +1,5 @@
 const prefix = 'offscreen-' + self.registration.scope + '-'
-const version = prefix + '0.1.2'
+const version = prefix + '0.2.1'
 const files = [
   './',
   './index.html',
@@ -27,6 +27,7 @@ const files = [
   './vendor/vision_wasm_nosimd_internal.wasm',
   './room/geometry.json',
   ...Array.from({ length: 13 }, (_, i) => './room/' + i + '.jpg'),
+  ...Array.from({ length: 13 }, (_, i) => './room/p' + i + '.jpg'),
 ]
 self.addEventListener('install', (event) =>
   event.waitUntil(

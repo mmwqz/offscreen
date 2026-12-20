@@ -20,7 +20,7 @@ async function softwareDetector() {
       y: points[i].y / video.videoHeight,
       z: 0,
     })
-    return { 33: normalized(36), 263: normalized(45) }
+    return { 33: normalized(36), 133: normalized(39), 362: normalized(42), 263: normalized(45) }
   }
 }
 async function loadDetector() {

@@ -1,14 +1,41 @@
 import * as T from './vendor/three.module.min.js'
-import { frustum, dimensions } from './geometry.js'
+import { frustum, dimensions, entrance } from './geometry.js'
 
-function stencil(img) {
+// A narrow contact shadow and reflected lip live in wall UV space, so
+// their apparent thickness changes separately on each side as the eye moves.
+function lining(img, side) {
+  const canvas = document.createElement('canvas')
+  canvas.width = img.width
+  canvas.height = img.height
+  const c = canvas.getContext('2d')
+  c.drawImage(img, 0, 0)
+  const gradient = c.createLinearGradient(0, 0, side ? img.width : 0, side ? 0 : img.height)
+  for (const [at, color] of [
+    [0, '#00000000'],
+    [0.83, '#14182100'],
+    [0.938, '#12151c38'],
+    [0.977, '#10111775'],
+    [0.984, '#0e1114ab'],
+    [0.986, '#0e1114d9'],
+    [0.989, '#ede5d84d'],
+    [0.996, '#171a1d1a'],
+    [1, '#ebe6dc59'],
+  ])
+    gradient.addColorStop(at, color)
+  c.fillStyle = gradient
+  c.fillRect(0, 0, img.width, img.height)
+  return canvas
+}
+function stencil(img, aspect) {
   const canvas = document.createElement('canvas')
   canvas.width = img.width
   canvas.height = img.height
   const c = canvas.getContext('2d')
   c.drawImage(img, 0, 0)
   c.translate(img.width * 0.5, img.height * 0.49)
-  c.scale(img.width / 1742, img.height / 946)
+  // Keep the room number square on both tall and wide screens.
+  const scale = Math.min(0.197, 0.34 / aspect) / 302
+  c.scale(img.width * scale, img.height * scale * aspect)
   c.globalCompositeOperation = 'multiply'
   c.fillStyle = '#303131'
   c.globalAlpha = 0.91
@@ -21,25 +48,64 @@ function stencil(img) {
 }
 export async function makeRoom(stage) {
   const faces = await fetch('./room/geometry.json').then((r) => r.json())
-  await Promise.all(
-    faces.map(async (f, i) => {
-      const image = new Image()
-      image.src = './room/' + i + '.jpg'
-      await image.decode()
-      f.image = i === 2 ? stencil(image) : image
-    }),
-  )
   const canvas = document.createElement('canvas')
   const gl = canvas.getContext('webgl2', { alpha: false, antialias: true })
+  const portrait = () => stage.clientHeight > stage.clientWidth * 1.22
+  let tall = portrait(),
+    pending = false
+  async function surfaces(vertical) {
+    return Promise.all(
+      faces.map(async (f, i) => {
+        const img = new Image()
+        img.src = './room/' + (vertical ? 'p' : '') + i + '.jpg'
+        await img.decode()
+        return [0, 1, 3, 4].includes(i) ? lining(img, i >= 3) : img
+      }),
+    )
+  }
+  let textures = await surfaces(tall),
+    aspect = 0
+  faces.forEach((f, i) => (f.image = textures[i]))
   const engine = gl ? webgl(canvas, gl, faces) : software(canvas, faces)
   stage.append(canvas)
-  let d
+  let d, lastEye
+  function apply() {
+    faces[2].image = stencil(textures[2], aspect)
+    engine.refresh?.()
+    if (lastEye) engine.draw(lastEye, d)
+  }
+  async function switchTextures() {
+    if (pending || portrait() === tall) return
+    pending = true
+    const next = portrait()
+    try {
+      const set = await surfaces(next)
+      if (next !== portrait()) return
+      textures = set
+      tall = next
+      faces.forEach((f, i) => (f.image = textures[i]))
+      apply()
+    } catch (e) {
+      console.warn(e)
+    } finally {
+      pending = false
+    }
+  }
+  canvas.addEventListener('webglcontextrestored', () => {
+    if (lastEye) apply()
+  })
   return {
-    resize(w, h, cm, reference, quality) {
-      d = dimensions(w, h, cm, reference)
+    resize(w, h, cm, quality) {
+      d = dimensions(w, h, cm)
       engine.resize(w, h, d, quality)
+      if (aspect !== w / h) {
+        aspect = w / h
+        apply()
+      }
+      switchTextures()
     },
     draw(eye) {
+      lastEye = eye
       engine.draw(eye, d)
     },
     name: gl ? 'WebGL 2' : 'Canvas 2D',
@@ -66,11 +132,20 @@ function webgl(canvas, context, faces) {
     room.add(new T.Mesh(geom, new T.MeshBasicMaterial({ map, side: T.DoubleSide })))
   }
   return {
+    refresh() {
+      room.children.forEach((mesh, i) => {
+        const map = mesh.material.map
+        if (map.image !== faces[i].image) {
+          map.image = faces[i].image
+          map.needsUpdate = true
+        }
+      })
+    },
     resize(w, h, d, q) {
       renderer.setPixelRatio(Math.min(devicePixelRatio, q, Math.sqrt(4e6 / (w * h))))
       renderer.setSize(w, h, false)
-      room.scale.set(d.xy, d.xy, -d.depth)
-      room.position.z = d.depth * 4.2
+      room.scale.set(d.sx, d.sy, -d.depth)
+      room.position.z = d.depth * entrance
     },
     draw(eye, d) {
       camera.position.set(eye.x, eye.y, eye.z)
@@ -94,14 +169,18 @@ function software(canvas, faces) {
       const w = canvas.width,
         h = canvas.height,
         k = w / d.width
-      const eye = [e.x / d.xy, e.y / d.xy, 4.2 - e.z / d.depth]
+      const eye = [e.x / d.sx, e.y / d.sy, entrance - e.z / d.depth]
       const project = ([x, y, z]) => {
-        const f = e.z / (e.z + (z - 4.2) * d.depth)
-        return [w / 2 + k * (e.x + (x * d.xy - e.x) * f), h / 2 - k * (e.y + (y * d.xy - e.y) * f)]
+        const f = e.z / (e.z + (z - entrance) * d.depth)
+        return [w / 2 + k * (e.x + (x * d.sx - e.x) * f), h / 2 - k * (e.y + (y * d.sy - e.y) * f)]
       }
       c.fillStyle = '#262626'
       c.fillRect(0, 0, w, h)
-      for (const { o, u, v, n, image } of faces) {
+      for (const { o, u, v, n, image } of [
+        ...faces.slice(0, 5),
+        ...faces.slice(9),
+        ...faces.slice(5, 9),
+      ]) {
         if (n.reduce((a, t, i) => a + t * (eye[i] - o[i]), 0) <= 0) continue
         const at = (s, t) => project(o.map((x, i) => x + u[i] * s + v[i] * t))
         const [x, y] = at(0, 0),

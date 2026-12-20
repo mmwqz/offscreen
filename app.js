@@ -1,6 +1,15 @@
 import { makeRoom } from './room.js'
 import { camera, motion } from './tracking.js'
-import { Filter, clamp, relative, tilt } from './geometry.js'
+import {
+  Filter,
+  clamp,
+  relative,
+  tilt,
+  Calibration,
+  robustPose,
+  soften,
+  canUseMotion,
+} from './geometry.js'
 const $ = (id) => document.getElementById(id)
 const stage = $('stage'),
   button = $('activate'),
@@ -16,7 +25,7 @@ let room,
   basis,
   lastFace = 0,
   lost = false
-let samples = [],
+let historyFrames = [],
   lastTick = performance.now(),
   lastDraw,
   frames = 0,
@@ -28,12 +37,23 @@ let head = zero(),
   view = zero(),
   inertia = zero()
 const filters = [new Filter(), new Filter(), new Filter()]
-const touch = matchMedia('(pointer:coarse)').matches
+const touch = !canUseMotion(navigator, matchMedia('(pointer:coarse)').matches)
+const motionEnabled =
+  !touch && !matchMedia('(max-width: 590px), (max-height: 480px) and (max-width: 980px)').matches
+for (const element of document.querySelectorAll(
+  '[data-mode="motion"], [data-mode="hybrid"], #motionHelp',
+)) {
+  if (motionEnabled) element.hidden = false
+  else element.remove()
+}
+const calibration = new Calibration()
 const defaults = {
   cm: touch ? 6.6 : 32,
   distance: touch ? 36 : 55,
   ipd: 63,
-  smooth: 52,
+  smooth: 64,
+  sensitivity: 100,
+  ambient: true,
   gain: 55,
   quality: 1.5,
   debug: false,
@@ -48,7 +68,8 @@ const sliders = [
   ['distance', 'До глаз', ' см', 18, 120, 1],
   ['ipd', 'Межзрачковое расстояние', ' мм', 48, 80, 1],
   ['smooth', 'Сглаживание', '%', 0, 100, 1],
-  ['gain', 'Влияние наклона', '%', 0, 100, 1],
+  ['sensitivity', 'Чувствительность', '%', 25, 100, 1],
+  ...(motionEnabled ? [['gain', 'Влияние наклона', '%', 0, 100, 1]] : []),
 ]
 for (const [id, title, unit, min, max, step] of sliders) {
   $('sliders').insertAdjacentHTML(
@@ -74,6 +95,10 @@ for (const [id, title, unit, min, max, step] of sliders) {
     refresh()
   }
 }
+$('cm').insertAdjacentHTML(
+  'afterend',
+  '<div class="guide"><div id="ruler"></div><small id="rulerText"></small></div>',
+)
 function refresh() {
   for (const [id, , unit] of sliders) {
     $(id).value = settings[id]
@@ -81,11 +106,17 @@ function refresh() {
   }
   $('quality').value = settings.quality
   $('debug').checked = settings.debug
+  $('ambient').checked = settings.ambient
+  if (!settings.ambient) $('light').style.opacity = '0'
   $('metrics').hidden = !settings.debug
   try {
     localStorage.setItem(key, JSON.stringify(settings))
   } catch {}
   resize()
+}
+$('ambient').onchange = () => {
+  settings.ambient = $('ambient').checked
+  refresh()
 }
 $('debug').onchange = () => {
   settings.debug = $('debug').checked
@@ -112,14 +143,19 @@ function message(text, duration = 3200) {
 function size() {
   const w = stage.clientWidth,
     h = stage.clientHeight
-  const displayWidth = touch ? Math.min(screen.width, screen.height) : w
+  const displayWidth = touch ? Math.min(screen.width, screen.height) || w : w
   const cm = settings.cm * (touch ? w / displayWidth : 1)
   return { w, h, cm }
 }
 function resize() {
   const { w, h, cm } = size()
   if (!w || !h) return
-  room?.resize(w, h, cm, settings.distance, settings.quality)
+  const pixels = w / cm
+  const length = pixels > Math.min(171, w * 0.36) ? 1 : 2
+  $('ruler').style.width = pixels * length + 'px'
+  $('rulerText').textContent =
+    'Подстройте ширину так, чтобы отрезок по линейке был ровно ' + length + ' см.'
+  room?.resize(w, h, cm, settings.quality)
   lastDraw = null
 }
 addEventListener('resize', resize)
@@ -129,9 +165,32 @@ addEventListener('orientationchange', () =>
     calibrate()
   }, 400),
 )
+
+let hideTimer
+function showUI() {
+  clearTimeout(hideTimer)
+  document.body.classList.remove('clear')
+  if (phase === 'running' && (mode === 'motion' || base) && !lost && !panel.open) {
+    hideTimer = setTimeout(() => {
+      if (!panel.open && !lost && phase === 'running' && (base || mode === 'motion')) {
+        document.body.classList.add('clear')
+      }
+    }, 3300)
+  }
+}
+document.addEventListener('pointerdown', showUI, true)
+document.addEventListener('keydown', showUI, true)
+stage.addEventListener('pointermove', (e) => {
+  if (e.pointerType === 'mouse' && phase === 'running') showUI()
+})
+panel.addEventListener('close', () => {
+  showUI()
+  if (!base && phase === 'running' && mode !== 'motion') calibrate()
+})
 function calibrate() {
   base = null
-  samples = []
+  historyFrames = []
+  calibration.reset()
   face = null
   normal = basis?.[2]
   manual = zero()
@@ -140,41 +199,100 @@ function calibrate() {
   lastFace = performance.now()
   lost = false
   filters.forEach((f) => f.reset())
-  if (phase === 'running' && mode !== 'motion')
-    message('Посмотрите в центр экрана и замрите на секунду.', 0)
+  showUI()
+  const capture = phase === 'running' && mode !== 'motion'
+  $('reticle').hidden = !capture
+  $('reticle').style.setProperty('--arc', '0deg')
+  if (capture) message(calibration.help, 0)
   else message('Вид по центру', 1200)
 }
 $('center').onclick = calibrate
+const sample = document.createElement('canvas')
+sample.width = 12
+sample.height = 8
+const sampler = sample.getContext('2d', { willReadFrequently: true })
+let sampledAt = -1000
+function adaptLight(t) {
+  if (!settings.ambient || t - sampledAt < 720 || $('feed').readyState < 2) return
+  sampledAt = t
+  // A low-resolution, local estimate only. No frames are persisted.
+  try {
+    sampler.drawImage($('feed'), 0, 0, 12, 8)
+    const data = sampler.getImageData(0, 0, 12, 8).data
+    let r = 0,
+      g = 0,
+      b = 0
+    for (let i = 0; i < data.length; i += 4) {
+      r += data[i]
+      g += data[i + 1]
+      b += data[i + 2]
+    }
+    const brightness = (0.21 * r + 0.72 * g + 0.07 * b) / 96
+    const warmth = (r - b) / 96
+    const tint = warmth > 0 ? '255,163,76' : '127,183,255'
+    const strength = clamp(Math.abs(warmth) / 570, 0, 0.074)
+    const darkness = clamp((132 - brightness) / 545, 0, 0.185)
+    $('light').style.backgroundColor = 'rgba(' + tint + ',' + strength + ')'
+    $('light').style.opacity = '1'
+    $('light').style.setProperty('--shade', darkness)
+  } catch {}
+}
 function onFace(m, t) {
   reads++
   if (phase !== 'running') return
-  if (!m) {
-    if (!base) samples = []
-    return
-  }
-  lastFace = performance.now()
-  face = m
+  adaptLight(t)
+  if (m && base && m.ratio !== base.ratio) calibrate()
+  if (m) lastFace = performance.now()
   if (!base) {
-    samples.push(m)
-    if (samples.length < 10) return
-    const median = (k) => samples.map((o) => o[k]).sort((a, b) => a - b)[5]
-    base = { x: median('x'), y: median('y'), span: median('span') }
+    if (panel.open) {
+      calibration.reset()
+      return
+    }
+    base = calibration.add(m, t)
+    $('reticle').style.setProperty('--arc', calibration.progress * 360 + 'deg')
+    if (!base) {
+      if ($('message').textContent !== calibration.help || $('message').hidden)
+        message(calibration.help, 0)
+      return
+    }
+    $('reticle').hidden = true
     normal = basis?.[2]
     inertia = zero()
-    message('Калибровка завершена', 1400)
+    message(
+      touch
+        ? 'Готово. Коснитесь экрана, чтобы вернуть кнопки.'
+        : 'Готово. Двигайте мышью, чтобы вернуть кнопки.',
+      2400,
+    )
+    showUI()
   }
+  if (!m) return
   if (lost) {
     lost = false
+    historyFrames = []
+    filters.forEach((f) => f.reset())
+    inertia = zero()
+    normal = basis?.[2]
     message('Лицо в кадре', 1300)
+    showUI()
   }
+  historyFrames.push(m)
+  if (historyFrames.length > 3) historyFrames.shift()
+  face = robustPose(historyFrames)
   const value = relative(face, base, settings.distance, settings.ipd)
-  ;['x', 'y', 'z'].forEach((k, i) => (head[k] = filters[i].update(value[k], t, settings.smooth / 100)))
+  ;['x', 'y', 'z'].forEach((k, i) => {
+    const smoothing = clamp(settings.smooth / 100 + (i === 2 ? 0.12 : 0), 0, 1)
+    const v = filters[i].update(value[k], t, smoothing)
+    head[k] = (soften(v, i === 2 ? 0.65 : 0.12) * settings.sensitivity) / 100
+  })
 }
 const cam = camera($('feed'), onFace, fail)
-const sensor = motion((a) => {
-  basis = a
-  normal ??= a[2]
-})
+const sensor =
+  motionEnabled &&
+  motion((a) => {
+    basis = a
+    normal ??= a[2]
+  })
 function sync() {
   document
     .querySelectorAll('[data-mode]')
@@ -198,10 +316,15 @@ function sync() {
 function stop() {
   ++session
   cam.stop()
-  sensor.stop()
+  if (sensor) sensor.stop()
+  clearTimeout(hideTimer)
+  document.body.classList.remove('clear')
+  $('reticle').hidden = true
+  $('light').style.opacity = '0'
+  sampler.clearRect(0, 0, 12, 8)
   phase = 'idle'
   normal = basis = face = base = null
-  samples = []
+  historyFrames = []
   lost = false
   head = zero()
   inertia = zero()
@@ -221,7 +344,7 @@ async function start() {
   message(mode === 'motion' ? 'Ожидание данных о наклоне…' : 'Запуск трекинга…', 0)
   // Both permission requests originate in this click, as required on iOS.
   const tasks = []
-  if (mode !== 'head') tasks.push(sensor.start())
+  if (sensor && mode !== 'head') tasks.push(sensor.start())
   if (mode !== 'motion') tasks.push(cam.start())
   try {
     await Promise.all(tasks)
@@ -240,7 +363,7 @@ for (const b of document.querySelectorAll('[data-mode]'))
     stop()
     mode = b.dataset.mode
     sync()
-    if (mode === 'motion') message('Поворачивайте телефон после включения наклона.')
+    if (mode === 'motion') message('Включите управление наклоном устройства.')
     if (mode === 'hybrid') message('Понадобится доступ к камере и датчикам движения.')
   }
 document.addEventListener('visibilitychange', () => {
@@ -308,15 +431,15 @@ stage.onpointermove = (e) => {
   fingers.set(e.pointerId, e)
   const after = gesture(),
     s = size()
-  manual.x += (((after.x - before.x) * s.cm) / s.w) * 1.35
-  manual.y -= (((after.y - before.y) * s.cm) / s.w) * 1.35
-  manual.z -= ((after.d - before.d) * settings.distance) / s.w
+  manual.x += (((after.x - before.x) * s.cm) / s.w) * 0.85
+  manual.y -= (((after.y - before.y) * s.cm) / s.w) * 0.85
+  manual.z -= ((after.d - before.d) * settings.distance * 0.52) / s.w
   limit(manual)
 }
 stage.onwheel = (e) => {
   if (!allowed() || e.ctrlKey) return
   e.preventDefault()
-  manual.z += e.deltaY * 0.035
+  manual.z += e.deltaY * 0.018
   limit(manual)
 }
 stage.onkeydown = (e) => {
@@ -339,7 +462,13 @@ function limit(v) {
 function tick(t) {
   const dt = clamp((t - lastTick) / 1000, 0, 0.1)
   lastTick = t
-  let target = allowed() ? manual : zero()
+  let target = allowed()
+    ? {
+        x: (manual.x * settings.sensitivity) / 100,
+        y: (manual.y * settings.sensitivity) / 100,
+        z: (manual.z * settings.sensitivity) / 100,
+      }
+    : zero()
   if (phase === 'running') {
     const turn =
       basis && normal
@@ -352,8 +481,9 @@ function tick(t) {
         : zero()
     if (mode === 'motion') target = turn
     else {
-      if (t - lastFace > 550 && !lost) {
+      if (base && t - lastFace > 550 && !lost) {
         lost = true
+        showUI()
         message('Лицо вне кадра. Посмотрите на камеру.', 0)
       }
       if (!lost && base) {
@@ -369,7 +499,7 @@ function tick(t) {
     }
   }
   limit(target)
-  const mix = 1 - Math.exp(-dt / (lost ? 0.22 : phase === 'running' ? 0.022 : 0.068))
+  const mix = 1 - Math.exp(-dt / (lost ? 0.22 : phase === 'running' ? 0.042 : 0.092))
   for (const k of ['x', 'y', 'z']) view[k] += (target[k] - view[k]) * mix
   const eye = { x: view.x, y: view.y, z: settings.distance + view.z }
   if (room && (!lastDraw || ['x', 'y', 'z'].some((k) => Math.abs(eye[k] - lastDraw[k]) > 0.002))) {
@@ -410,7 +540,7 @@ makeRoom(stage)
 $('offline').textContent = 'Офлайн-копия пока не готова.'
 if ('serviceWorker' in navigator && isSecureContext) {
   navigator.serviceWorker
-    .register('./sw.js')
+    .register('./sw.js', { updateViaCache: 'none' })
     .then(() => navigator.serviceWorker.ready)
     .then(() => ($('offline').textContent = 'Файлы для работы офлайн сохранены.'))
     .catch(() => {})
