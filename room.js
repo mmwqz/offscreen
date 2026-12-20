@@ -89,6 +89,7 @@ export async function makeRoom(stage) {
   function draw(eye) {
     const rect = (s) => project(s, eye, canvas.width, canvas.height, pixels)
     ctx.save()
+    let left = 0, top = 0, right = canvas.width, bottom = canvas.height
     for (let i = 0; i < sections.length; i++) {
       const part = sections[i], shade = shades[i]
       const outer = rect(part.outer), a = rect(part.opening), b = rect(part.back)
@@ -96,9 +97,16 @@ export async function makeRoom(stage) {
       g.addColorStop(0, shade.front[0])
       g.addColorStop(0.42, shade.front[1])
       g.addColorStop(1, shade.front[2])
-      fill(ctx, outer, g)
+      // Paint only the rim. Avoid repeated full-screen gradient fills on mobile.
+      ctx.beginPath()
+      ctx.rect(outer[0], outer[1], outer[2] - outer[0], outer[3] - outer[1])
+      ctx.rect(a[0] + 1, a[1] + 1, a[2] - a[0] - 2, a[3] - a[1] - 2)
+      ctx.fillStyle = g
+      ctx.fill('evenodd')
       const edge = Math.min(1.4, (a[0] - outer[0]) * 0.11)
-      fill(ctx, [a[0] - edge, a[1] - edge, a[2] + edge, a[3] + edge], shade.rim)
+      ctx.lineWidth = edge * 2
+      ctx.strokeStyle = shade.rim
+      ctx.strokeRect(a[0], a[1], a[2] - a[0], a[3] - a[1])
       fill(ctx, a, shade.shadow)
       // A closer opening occludes everything behind it, including on
       // extreme off-axis views. Clip only where the far opening crosses it.
@@ -108,6 +116,12 @@ export async function makeRoom(stage) {
         ctx.clip()
       }
       for (let side = 0; side < 4; side++) reveal(ctx, a, b, side, shade.sides[side])
+      // At a steep viewing angle a near wall can hide all remaining levels.
+      left = Math.max(left, a[0], b[0])
+      top = Math.max(top, a[1], b[1])
+      right = Math.min(right, a[2], b[2])
+      bottom = Math.min(bottom, a[3], b[3])
+      if (right <= left || bottom <= top) break
       if (i === sections.length - 1) fill(ctx, b, '#1a1c25')
     }
     ctx.restore()

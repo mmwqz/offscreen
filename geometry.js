@@ -270,10 +270,26 @@ export function tilt(current, normal, angle, distance) {
   return { x: (c * x + s * y) * distance, y: (-s * x + c * y) * distance, z: 0 }
 }
 
-// Relative tilt in screen axes. Scale by the opening, so that a small
-// angular change does not drive the viewpoint past the edge of a phone.
-export function gyroPosition(basis, normal, rotation, width, height, gain) {
-  const turn = tilt(basis, normal, -rotation, gain / 100)
-  const offset = (v, span) => span * 0.46 * Math.tanh(soften(v, 0.004) * 4.5)
-  return { x: offset(turn.x, width), y: offset(turn.y, height), z: 0 }
+// A fixed point in front of the glass, expressed in the rotated phone's
+// coordinate frame. Same physical scale along both axes. Rotation about
+// the centre changes perpendicular distance as well as lateral position.
+export function gyroPosition(basis, normal, rotation, radius, gain = 100) {
+  const { x, y } = tilt(basis, normal, -rotation, 1)
+  const sine = Math.hypot(x, y)
+  const cosine = basis[2].reduce((sum, v, i) => sum + v * normal[i], 0)
+  if (sine < 1e-10) return { x: 0, y: 0, z: 0 }
+  // Beyond a grazing view the back of the display is no longer visible.
+  const angle = Math.min(Math.atan2(sine, cosine) * gain / 100, Math.PI * 0.45)
+  const scale = radius * Math.sin(angle) / sine
+  return { x: x * scale, y: y * scale, z: radius * (Math.cos(angle) - 1) }
+}
+
+// iPhone 13 Pro and displays with the same 1170 x 2532, 460 ppi panel.
+// Match the screen, not the browser viewport, which shrinks with Safari UI.
+export function gyroWidth(screen, dpr, ua, measured) {
+  const short = Math.min(screen.width, screen.height)
+  const long = Math.max(screen.width, screen.height)
+  return /iPhone/.test(ua) && short * dpr === 1170 && long * dpr === 2532
+    ? 1170 * 2.54 / 460
+    : measured
 }

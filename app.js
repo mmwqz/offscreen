@@ -1,12 +1,15 @@
 import { makeRoom } from './room.js'
 import { camera, motion } from './tracking.js'
-import { EyeTracker, softLimit, clamp, tilt, Calibration, isHandheld, gyroPosition } from './geometry.js'
+import { EyeTracker, softLimit, clamp, tilt, Calibration, isHandheld, gyroPosition, gyroWidth } from './geometry.js'
+// The gyro-only shaft has its own fixed scale, independent of camera calibration.
+const gyroRadius = 36
+const route = () => ['#gyro', '#gyro-test'].includes(location.hash) ? 'motion' : 'head'
 const $ = (id) => document.getElementById(id)
 const stage = $('stage'),
   button = $('activate'),
   panel = $('panel')
 let room,
-  mode = location.hash === '#gyro' ? 'motion' : 'head',
+  mode = route(),
   phase = 'idle',
   session = 0,
   timer,
@@ -41,6 +44,7 @@ const defaults = {
   sensitivity: 100,
   ambient: true,
   gain: 55,
+  gyroGain: 100,
   quality: 1.5,
   debug: false,
 }
@@ -55,7 +59,8 @@ const sliders = [
   ['ipd', 'Межзрачковое расстояние', ' мм', 48, 80, 1],
   ['smooth', 'Сглаживание', '%', 0, 100, 1],
   ['sensitivity', 'Чувствительность', '%', 25, 100, 1],
-  ['gain', 'Чувствительность гироскопа', '%', 0, 100, 1],
+  ['gain', 'Влияние наклона', '%', 0, 100, 1],
+  ['gyroGain', 'Масштаб поворота', '%', 20, 160, 1],
 ]
 for (const [id, title, unit, min, max, step] of sliders) {
   $('sliders').insertAdjacentHTML(
@@ -91,10 +96,10 @@ function refresh() {
     $(id + 'Val').textContent = settings[id].toLocaleString('ru') + unit
   }
   $('quality').value = settings.quality
-  $('debug').checked = settings.debug
+  $('debug').checked = settings.debug || location.hash === '#gyro-test'
   $('ambient').checked = settings.ambient
   if (!settings.ambient) $('light').style.opacity = '0'
-  $('metrics').hidden = !settings.debug
+  $('metrics').hidden = !$('debug').checked
   try {
     localStorage.setItem(key, JSON.stringify(settings))
   } catch {}
@@ -105,6 +110,7 @@ $('ambient').onchange = () => {
   refresh()
 }
 $('debug').onchange = () => {
+  if (location.hash === '#gyro-test') history.replaceState(null, '', '#gyro')
   settings.debug = $('debug').checked
   refresh()
 }
@@ -114,7 +120,7 @@ $('quality').onchange = () => {
 }
 $('reset').onclick = () => {
   if (mode === 'motion') {
-    for (const id of ['gain', 'quality', 'debug']) settings[id] = defaults[id]
+    for (const id of ['gyroGain', 'quality', 'debug']) settings[id] = defaults[id]
   } else settings = { ...defaults }
   refresh()
   calibrate()
@@ -132,7 +138,10 @@ function size() {
   const w = stage.clientWidth,
     h = stage.clientHeight
   const displayWidth = touch ? Math.min(screen.width, screen.height) || w : w
-  const cm = settings.cm * (touch ? w / displayWidth : 1)
+  const short = mode === 'motion'
+    ? gyroWidth(screen, window.devicePixelRatio, navigator.userAgent, settings.cm)
+    : settings.cm
+  const cm = short * (touch ? w / displayWidth : 1)
   return { w, h, cm }
 }
 function resize() {
@@ -143,7 +152,7 @@ function resize() {
   $('ruler').style.width = pixels * length + 'px'
   $('rulerText').textContent =
     'Подстройте ширину так, чтобы отрезок по линейке был ровно ' + length + ' см.'
-  room?.resize(w, h, cm, settings.quality, settings.distance)
+  room?.resize(w, h, cm, settings.quality, mode === 'motion' ? gyroRadius : settings.distance)
   lastDraw = null
 }
 addEventListener('resize', resize)
@@ -152,7 +161,7 @@ function rotate() {
   clearTimeout(rotateTimer)
   rotateTimer = setTimeout(() => {
     resize()
-    if (phase === 'running') calibrate()
+    if (phase === 'running' && mode !== 'motion') calibrate()
     else manual = zero()
   }, 350)
 }
@@ -271,10 +280,17 @@ function onFace(m, t) {
   if (tracker.push(m, base, settings, t)) lastFace = performance.now()
 }
 const cam = camera($('feed'), onFace, fail)
+let lastSensorAt = 0
+let maxWait = 0
+let newSensorSample = false
 const sensor = motion((a) => {
   basis = a
   normal ??= a[2]
-  if (mode === 'motion') reads++
+  if (mode === 'motion') {
+    lastSensorAt = performance.now()
+    newSensorSample = true
+    reads++
+  }
 })
 function sync() {
   document
@@ -297,10 +313,11 @@ function sync() {
   $('hint').hidden = !allowed()
   stage.classList.toggle('locked', !allowed())
   for (const [id] of sliders) {
-    const hide = id === 'gain' ? !gyro && mode !== 'hybrid' : gyro
+    const hide = gyro ? id !== 'gyroGain' : id === 'gyroGain' || (id === 'gain' && mode !== 'hybrid')
     $(id).hidden = hide
     $(id).previousElementSibling.hidden = hide
   }
+  $('gyroScaleHelp').hidden = !gyro
   document.querySelector('.guide').hidden = gyro
   $('ambient').parentElement.hidden = gyro
   $('gyroHint').hidden = !gyro || busy
@@ -310,7 +327,10 @@ function stop() {
   cam.stop()
   sensor.stop()
   fingers.clear()
-  reads = 0
+  reads = maxWait = 0
+  newSensorSample = false
+  statsTime = performance.now()
+  frames = 0
   clearTimeout(hideTimer)
   document.body.classList.remove('clear')
   $('reticle').hidden = true
@@ -354,6 +374,7 @@ function selectMode(next) {
   stop()
   mode = next
   sync()
+  resize()
   if (mode === 'hybrid') message('Понадобится доступ к камере и датчикам движения.')
 }
 for (const b of document.querySelectorAll('[data-mode]')) {
@@ -361,10 +382,16 @@ for (const b of document.querySelectorAll('[data-mode]')) {
     selectMode(b.dataset.mode)
     const url = new URL(location.href)
     url.hash = mode === 'motion' ? 'gyro' : ''
-    if (url.href !== location.href) history.replaceState(null, '', url)
+    if (url.href !== location.href) {
+      history.replaceState(null, '', url)
+      refresh()
+    }
   }
 }
-addEventListener('hashchange', () => selectMode(location.hash === '#gyro' ? 'motion' : 'head'))
+addEventListener('hashchange', () => {
+  selectMode(route())
+  refresh()
+})
 document.addEventListener('visibilitychange', () => {
   if (document.hidden && phase !== 'idle') stop()
 })
@@ -461,6 +488,8 @@ function limit(v) {
 function tick(t) {
   const dt = clamp((t - lastTick) / 1000, 0, 0.1)
   lastTick = t
+  const gyro = mode === 'motion'
+  const direct = gyro && phase === 'running'
   let target = allowed()
     ? {
         x: (manual.x * settings.sensitivity) / 100,
@@ -470,9 +499,12 @@ function tick(t) {
     : zero()
   if (phase === 'running') {
     const angle = screen.orientation?.angle ?? window.orientation ?? 0
-    if (mode === 'motion') {
-      const { w, h, cm } = size()
-      if (basis && normal) target = gyroPosition(basis, normal, angle, cm, (cm * h) / w, settings.gain)
+    if (gyro) {
+      if (basis && normal) target = gyroPosition(basis, normal, angle, gyroRadius, settings.gyroGain)
+      if (newSensorSample) {
+        maxWait = Math.max(maxWait, performance.now() - lastSensorAt)
+        newSensorSample = false
+      }
     } else {
       if (base && t - lastFace > 550 && !lost) {
         lost = true
@@ -492,43 +524,46 @@ function tick(t) {
       }
     }
   }
-  if (phase === 'running' && mode !== 'motion' && base) {
-    const { w, h, cm } = size()
-    target.x = softLimit(target.x, cm)
-    target.y = softLimit(target.y, (cm * h) / w)
-  } else limit(target)
-  const easing = lost
-    ? 0.235
-    : phase !== 'running'
-      ? 0.092
-      : mode === 'motion'
-        ? 0.048
-        : !base
-          ? 0.12
-          : t - resumeAt < 210
-            ? 0.078
-            : 0.021
-  const mix = 1 - Math.exp(-dt / easing)
-  for (const k of ['x', 'y', 'z']) view[k] += (target[k] - view[k]) * mix
-  const eye = { x: view.x, y: view.y, z: settings.distance + view.z }
-  if (room && (!lastDraw || ['x', 'y', 'z'].some((k) => Math.abs(eye[k] - lastDraw[k]) > 0.002))) {
+  if (direct) {
+    // Use the most recent orientation on this paint. No dead zone,
+    // manual drag clamp, prediction or second low-pass filter.
+    view = target
+  } else {
+    if (phase === 'running' && base) {
+      const { w, h, cm } = size()
+      target.x = softLimit(target.x, cm)
+      target.y = softLimit(target.y, (cm * h) / w)
+    } else if (allowed()) limit(target)
+    const easing = lost ? 0.235 : phase !== 'running' ? 0.092
+      : !base ? 0.12 : t - resumeAt < 210 ? 0.078 : 0.021
+    const mix = 1 - Math.exp(-dt / easing)
+    for (const k of ['x', 'y', 'z']) view[k] += (target[k] - view[k]) * mix
+  }
+  const eye = { x: view.x, y: view.y, z: (gyro ? gyroRadius : settings.distance) + view.z }
+  const threshold = direct ? 0 : 0.002
+  if (room && (!lastDraw || ['x', 'y', 'z'].some((k) => Math.abs(eye[k] - lastDraw[k]) > threshold))) {
     room.draw(eye)
     lastDraw = eye
   }
   frames++
   if (t - statsTime >= 800) {
     const hz = (n) => Math.round((n * 1000) / (t - statsTime))
-    if (settings.debug)
+    if (!$('metrics').hidden && gyro) {
+      const deg = Math.atan2(Math.hypot(view.x, view.y), eye.z) * 180 / Math.PI
+      $('metrics').textContent = 'Кадры ' + hz(frames) + ' Гц · Датчик ' + hz(reads) + ' Гц\n' +
+        'Наклон сцены ' + deg.toFixed(1) + '° · ' + settings.gyroGain + '%\n' +
+        (reads ? 'До отрисовки ≤ ' + Math.ceil(maxWait) + ' мс' : 'Ожидание данных')
+    } else if (settings.debug)
       $('metrics').textContent =
         (room?.name || '…') +
         ' · ' +
         hz(frames) +
-        (mode === 'motion' ? ' Гц · Гироскоп ' : ' Гц · Камера ') +
+        ' Гц · Камера ' +
         hz(reads) +
         ' Гц\n' +
         ['x', 'y', 'z'].map((k) => k.toUpperCase() + ' ' + eye[k].toFixed(1)).join('  ') +
         ' см'
-    frames = reads = 0
+    frames = reads = maxWait = 0
     statsTime = t
   }
   requestAnimationFrame(tick)
