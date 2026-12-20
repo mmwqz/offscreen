@@ -1,24 +1,5 @@
 // Centimetres. The screen is z=0. Viewer Z is positive, room Z is negative.
 export const clamp = (v, l, h) => Math.max(l, Math.min(h, v))
-export function frustum(eye, w, h, n = 0.2) {
-  const k = n / eye.z
-  return [(-w / 2 - eye.x) * k, (w / 2 - eye.x) * k, (h / 2 - eye.y) * k, (-h / 2 - eye.y) * k, n, 1500]
-}
-// The physical aperture lies in the display plane. Dimensions stay fixed
-// when the measured eye distance changes. Coordinates in centimetres.
-export const entrance = 3.96,
-  end = 14
-export function dimensions(w, h, cm) {
-  const width = cm,
-    height = (cm * h) / w
-  return {
-    width,
-    height,
-    sx: width / 6.7,
-    sy: height / 3.64,
-    depth: (1.55 * Math.max(width, height)) / (end - entrance),
-  }
-}
 export function measurement(points, width, height) {
   // Midpoints between inner and outer canthi track the orbits rather than
   // pupil motion. Use the same positions for the 68-point CPU detector.
@@ -171,8 +152,8 @@ export class Calibration {
 export function soften(value, threshold) {
   return value * (1 - Math.exp(-Math.abs(value) / threshold))
 }
-export function canUseMotion(nav, coarse) {
-  return !(
+export function isHandheld(nav, coarse) {
+  return (
     coarse ||
     (nav.maxTouchPoints > 0 && /Macintosh/.test(nav.userAgent)) ||
     nav.userAgentData?.mobile ||
@@ -287,4 +268,12 @@ export function tilt(current, normal, angle, distance) {
     c = Math.cos(a),
     s = Math.sin(a)
   return { x: (c * x + s * y) * distance, y: (-s * x + c * y) * distance, z: 0 }
+}
+
+// Relative tilt in screen axes. Scale by the opening, so that a small
+// angular change does not drive the viewpoint past the edge of a phone.
+export function gyroPosition(basis, normal, rotation, width, height, gain) {
+  const turn = tilt(basis, normal, -rotation, gain / 100)
+  const offset = (v, span) => span * 0.46 * Math.tanh(soften(v, 0.004) * 4.5)
+  return { x: offset(turn.x, width), y: offset(turn.y, height), z: 0 }
 }

@@ -1,261 +1,116 @@
-import { floorLight } from './reflection.js'
-import * as T from './vendor/three.module.min.js'
-import { frustum, dimensions, entrance } from './geometry.js'
+// Orthogonal stepped shaft. All depths and eye coordinates are in cm.
+// Each cross section has a front rim and four reveals extending away
+// from the glass. Parallel sections stay rectangular under off-axis projection.
+const levels = 17
+export function shaft(width, height, distance) {
+  const sections = []
+  let w = width, h = height
+  for (let i = 0; i < levels; i++) {
+    const z = i * distance * 0.114
+    const short = Math.min(w, h)
+    const lip = i === 0 ? 0.021 : 0.033
+    const outer = { w, h, z }
+    // Ease toward the display aspect as the steps recede.
+    const blend = i === 0 ? 0 : 0.68
+    w -= 2 * lip * (short + (w - short) * blend)
+    h -= 2 * lip * (short + (h - short) * blend)
+    sections.push({ outer, opening: { w, h, z }, back: { w, h, z: (i + 1) * distance * 0.114 } })
+  }
+  return sections
+}
 
-// A narrow contact shadow and reflected lip live in wall UV space, so
-// their apparent thickness changes separately on each side as the eye moves.
-function lining(img, side) {
-  const canvas = document.createElement('canvas')
-  canvas.width = img.width
-  canvas.height = img.height
-  const c = canvas.getContext('2d')
-  c.drawImage(img, 0, 0)
-  const gradient = c.createLinearGradient(0, 0, side ? img.width : 0, side ? 0 : img.height)
-  for (const [at, color] of [
-    [0, '#00000000'],
-    [0.83, '#14182100'],
-    [0.938, '#12151c38'],
-    [0.977, '#10111775'],
-    [0.984, '#0e1114ab'],
-    [0.986, '#0e1114d9'],
-    [0.989, '#ede5d84d'],
-    [0.996, '#171a1d1a'],
-    [1, '#ebe6dc59'],
-  ])
-    gradient.addColorStop(at, color)
-  c.fillStyle = gradient
-  c.fillRect(0, 0, img.width, img.height)
-  return canvas
+export function project(section, eye, width, height, pixels) {
+  const k = eye.z / (eye.z + section.z)
+  const cx = width / 2 + eye.x * (1 - k) * pixels
+  const cy = height / 2 - eye.y * (1 - k) * pixels
+  const x = section.w * pixels * k / 2, y = section.h * pixels * k / 2
+  return [cx - x, cy - y, cx + x, cy + y]
 }
-function stencil(img, aspect) {
-  const canvas = document.createElement('canvas')
-  canvas.width = img.width
-  canvas.height = img.height
-  const c = canvas.getContext('2d')
-  c.drawImage(img, 0, 0)
-  c.translate(img.width * 0.5, img.height * 0.49)
-  // Keep the room number square on both tall and wide screens.
-  const scale = Math.min(0.197, 0.34 / aspect) / 302
-  c.scale(img.width * scale, img.height * scale * aspect)
-  c.globalCompositeOperation = 'multiply'
-  c.fillStyle = '#303131'
-  c.globalAlpha = 0.91
-  c.beginPath()
-  c.roundRect(-148, -155, 176, 302, 86)
-  c.roundRect(-96, -105, 72, 202, 36)
-  c.fill('evenodd')
-  c.fill(new Path2D('M50 -106 L108 -150 H152 V142 H97 V-79 L50 -47 Z'))
-  return canvas
+
+// Directional skylight, ambient occlusion and attenuation are fixed to
+// the surfaces. Only their projected positions change with the viewer.
+function palette(i) {
+  const light = Math.exp(-Math.pow(i / 6.7, 1.74))
+  const color = (v) => {
+    const l = light * v
+    return 'rgb(' + [26 + l * 175, 28 + l * 189, 37 + l * 203].map(Math.round).join(',') + ')'
+  }
+  return {
+    front: [color(0.953), color(1.028), color(1.078)],
+    rim: color(1.115),
+    sides: [0.797, 0.821, 0.953, 0.892].map((v) =>
+      [color(v + 0.055), color(v), color(v - 0.046), color(v - 0.182)]),
+    shadow: color(0.66),
+  }
 }
+
+function fill(ctx, r, paint) {
+  ctx.fillStyle = paint
+  ctx.fillRect(r[0], r[1], r[2] - r[0], r[3] - r[1])
+}
+function corner(ctx, r, i) {
+  ctx.lineTo(r[i === 1 || i === 2 ? 2 : 0], r[i >= 2 ? 3 : 1])
+}
+function reveal(ctx, a, b, side, colors) {
+  const horizontal = side % 2 === 0
+  const j = (side + 1) % 4
+  // Hide the back-facing wall when the viewpoint passes its edge.
+  if ((b[j] - a[j]) * (j < 2 ? 1 : -1) < 0.01) return
+  const grad = horizontal
+    ? ctx.createLinearGradient(0, a[j], 0, b[j])
+    : ctx.createLinearGradient(a[j], 0, b[j], 0)
+  grad.addColorStop(0, colors[0])
+  grad.addColorStop(0.14, colors[1])
+  grad.addColorStop(0.74, colors[2])
+  grad.addColorStop(1, colors[3])
+  ctx.beginPath()
+  corner(ctx, a, side)
+  corner(ctx, a, j)
+  corner(ctx, b, j)
+  corner(ctx, b, side)
+  ctx.closePath()
+  ctx.fillStyle = grad
+  ctx.fill()
+}
+
 export async function makeRoom(stage) {
-  const faces = await fetch('./room/geometry.json').then((r) => r.json())
   const canvas = document.createElement('canvas')
-  const gl = canvas.getContext('webgl2', { alpha: false, antialias: true })
-  const portrait = () => stage.clientHeight > stage.clientWidth * 1.22
-  let tall = portrait(),
-    pending = false
-  async function surfaces(vertical) {
-    return Promise.all(
-      faces.map(async (f, i) => {
-        const img = new Image()
-        img.src = './room/' + (vertical ? 'p' : '') + i + '.jpg'
-        await img.decode()
-        return [0, 1, 3, 4].includes(i) ? lining(img, i >= 3) : img
-      }),
-    )
-  }
-  let textures = await surfaces(tall),
-    aspect = 0
-  faces.forEach((f, i) => (f.image = textures[i]))
-  const light = floorLight()
-  const sheen = { ...faces[0], image: light.image, reflection: true, opacity: 0 }
-  const engine = gl ? webgl(canvas, gl, [...faces, sheen]) : software(canvas, faces, sheen)
+  const ctx = canvas.getContext('2d', { alpha: false })
   stage.append(canvas)
-  let d, lastEye
-  function apply() {
-    faces[2].image = stencil(textures[2], aspect)
-    engine.refresh?.()
-    if (lastEye) {
-      sheen.opacity = light.draw(lastEye, d, tall)
-      engine.draw(lastEye, d)
-    }
+  let sections, pixels
+  const shades = Array.from({ length: levels }, (_, i) => palette(i))
+  function resize(w, h, cm, quality, distance) {
+    const scale = Math.min(window.devicePixelRatio || 1, quality, Math.sqrt(4200000 / (w * h)))
+    canvas.width = Math.round(w * scale)
+    canvas.height = Math.round(h * scale)
+    pixels = canvas.width / cm
+    sections = shaft(cm, canvas.height / pixels, distance)
   }
-  async function switchTextures() {
-    if (pending || portrait() === tall) return
-    pending = true
-    const next = portrait()
-    try {
-      const set = await surfaces(next)
-      if (next !== portrait()) return
-      textures = set
-      tall = next
-      faces.forEach((f, i) => (f.image = textures[i]))
-      apply()
-    } catch (e) {
-      console.warn(e)
-    } finally {
-      pending = false
-    }
-  }
-  canvas.addEventListener('webglcontextrestored', () => {
-    if (lastEye) apply()
-  })
-  return {
-    resize(w, h, cm, quality) {
-      d = dimensions(w, h, cm)
-      engine.resize(w, h, d, quality)
-      if (aspect !== w / h) {
-        aspect = w / h
-        apply()
+  function draw(eye) {
+    const rect = (s) => project(s, eye, canvas.width, canvas.height, pixels)
+    ctx.save()
+    for (let i = 0; i < sections.length; i++) {
+      const part = sections[i], shade = shades[i]
+      const outer = rect(part.outer), a = rect(part.opening), b = rect(part.back)
+      const g = ctx.createLinearGradient(0, outer[1], 0, outer[3])
+      g.addColorStop(0, shade.front[0])
+      g.addColorStop(0.42, shade.front[1])
+      g.addColorStop(1, shade.front[2])
+      fill(ctx, outer, g)
+      const edge = Math.min(1.4, (a[0] - outer[0]) * 0.11)
+      fill(ctx, [a[0] - edge, a[1] - edge, a[2] + edge, a[3] + edge], shade.rim)
+      fill(ctx, a, shade.shadow)
+      // A closer opening occludes everything behind it, including on
+      // extreme off-axis views. Clip only where the far opening crosses it.
+      if (b[0] < a[0] || b[1] < a[1] || b[2] > a[2] || b[3] > a[3]) {
+        ctx.beginPath()
+        ctx.rect(a[0], a[1], a[2] - a[0], a[3] - a[1])
+        ctx.clip()
       }
-      switchTextures()
-    },
-    draw(eye) {
-      lastEye = eye
-      sheen.opacity = light.draw(eye, d, tall)
-      engine.draw(eye, d)
-    },
-    name: gl ? 'WebGL 2' : 'Canvas 2D',
-  }
-}
-function webgl(canvas, context, faces) {
-  const renderer = new T.WebGLRenderer({ canvas, context, antialias: true, alpha: false })
-  const camera = new T.PerspectiveCamera(),
-    scene = new T.Scene()
-  const room = new T.Group()
-  scene.add(room)
-  for (const f of faces) {
-    const o = new T.Vector3(...f.o),
-      u = new T.Vector3(...f.u),
-      v = new T.Vector3(...f.v)
-    const coords = [o, o.clone().add(u), o.clone().add(v), o.clone().add(u).add(v)]
-    const geom = new T.BufferGeometry().setFromPoints(coords)
-    geom.setIndex([0, 2, 1, 1, 2, 3])
-    geom.setAttribute('uv', new T.Float32BufferAttribute([0, 1, 1, 1, 0, 0, 1, 0], 2))
-    const map = new T.Texture(f.image)
-    map.colorSpace = T.SRGBColorSpace
-    if (f.reflection) {
-      map.generateMipmaps = false
-      map.minFilter = T.LinearFilter
+      for (let side = 0; side < 4; side++) reveal(ctx, a, b, side, shade.sides[side])
+      if (i === sections.length - 1) fill(ctx, b, '#1a1c25')
     }
-    map.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy())
-    map.needsUpdate = true
-    const material = new T.MeshBasicMaterial({ map, side: T.DoubleSide })
-    if (f.reflection) {
-      material.transparent = true
-      material.depthWrite = false
-      material.blending = T.AdditiveBlending
-      material.forceSinglePass = true
-      material.polygonOffset = true
-      material.polygonOffsetFactor = -1
-      material.polygonOffsetUnits = -1
-    }
-    room.add(new T.Mesh(geom, material))
+    ctx.restore()
   }
-  return {
-    refresh() {
-      room.children.forEach((mesh, i) => {
-        const map = mesh.material.map
-        if (map.image !== faces[i].image) {
-          map.image = faces[i].image
-          map.needsUpdate = true
-        }
-      })
-    },
-    resize(w, h, d, q) {
-      renderer.setPixelRatio(Math.min(devicePixelRatio, q, Math.sqrt(4e6 / (w * h))))
-      renderer.setSize(w, h, false)
-      room.scale.set(d.sx, d.sy, -d.depth)
-      room.position.z = d.depth * entrance
-    },
-    draw(eye, d) {
-      camera.position.set(eye.x, eye.y, eye.z)
-      camera.projectionMatrix.makePerspective(...frustum(eye, d.width, d.height))
-      camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert()
-      const sheen = room.children.at(-1).material
-      sheen.map.needsUpdate = true
-      sheen.opacity = faces.at(-1).opacity * 0.6
-      renderer.render(scene, camera)
-    },
-  }
-}
-// Software projection for browsers with hardware acceleration disabled.
-// Each axis-aligned wall is drawn in strips of constant depth.
-function software(canvas, faces, sheen) {
-  const c = canvas.getContext('2d', { alpha: false })
-  return {
-    resize(w, h, d, q) {
-      const s = Math.min(devicePixelRatio, q, 1.4)
-      canvas.width = w * s
-      canvas.height = h * s
-    },
-    draw(e, d) {
-      const w = canvas.width,
-        h = canvas.height,
-        k = w / d.width
-      const eye = [e.x / d.sx, e.y / d.sy, entrance - e.z / d.depth]
-      const project = ([x, y, z]) => {
-        const f = e.z / (e.z + (z - entrance) * d.depth)
-        return [w / 2 + k * (e.x + (x * d.sx - e.x) * f), h / 2 - k * (e.y + (y * d.sy - e.y) * f)]
-      }
-      c.globalAlpha = 1
-      c.globalCompositeOperation = 'source-over'
-      c.fillStyle = '#262626'
-      c.fillRect(0, 0, w, h)
-      for (const { o, u, v, n, image, reflection } of [
-        faces[0],
-        sheen,
-        ...faces.slice(1, 5),
-        ...faces.slice(9),
-        ...faces.slice(5, 9),
-      ]) {
-        if (n.reduce((a, t, i) => a + t * (eye[i] - o[i]), 0) <= 0) continue
-        c.globalAlpha = reflection ? sheen.opacity : 1
-        c.globalCompositeOperation = reflection ? 'screen' : 'source-over'
-        const at = (s, t) => project(o.map((x, i) => x + u[i] * s + v[i] * t))
-        const [x, y] = at(0, 0),
-          [a, b] = at(1, 1)
-        if (!u[2] && !v[2]) {
-          c.drawImage(image, x, y, a - x, b - y)
-          continue
-        }
-        const horizontal = !!v[2],
-          len = Math.ceil(Math.abs(horizontal ? b - y : a - x))
-        for (let i = 0; i < len; i++) {
-          const near = o[2] - eye[2],
-            far = near + u[2] + v[2]
-          const t = (i * near) / ((len - i) * far + i * near)
-          if (horizontal) {
-            const [l, top] = at(0, t),
-              [r] = at(1, t)
-            c.drawImage(
-              image,
-              0,
-              t * (image.height - 1),
-              image.width,
-              1,
-              l,
-              Math.floor(top),
-              r - l,
-              Math.sign(b - y) * (reflection ? 1 : 2),
-            )
-          } else {
-            const [left, top] = at(t, 0),
-              [, bot] = at(t, 1)
-            c.drawImage(
-              image,
-              t * (image.width - 1),
-              0,
-              1,
-              image.height,
-              Math.floor(left),
-              top,
-              Math.sign(a - x) * 2,
-              bot - top,
-            )
-          }
-        }
-      }
-    },
-  }
+  return { name: 'Шахта', resize, draw }
 }

@@ -63,7 +63,7 @@
     </svg>
     <main
       id="stage"
-      aria-label="Бетонная комната. Перетаскивайте мышью или пальцем для обзора."
+      aria-label="Ступенчатая шахта с эффектом параллакса"
       tabindex="0"
     ></main>
     <div id="light" aria-hidden="true"></div>
@@ -85,8 +85,9 @@
         </button>
       </nav>
     </header>
-    <div id="message" class="glass" role="status">Загрузка комнаты…</div>
+    <div id="message" class="glass" role="status">Загрузка сцены…</div>
     <div class="controls">
+      <span id="gyroHint" hidden>Только наклон телефона · Без камеры</span>
       <button id="activate">
         <svg><use href="#video" /></svg><span>Включить камеру</span>
       </button>
@@ -94,8 +95,8 @@
         <button data-mode="head" aria-pressed="true">
           <svg><use href="#head" /></svg>Голова
         </button>
-        <button hidden data-mode="motion" aria-pressed="false">
-          <svg><use href="#motion" /></svg>Наклон
+        <button data-mode="motion" aria-pressed="false">
+          <svg><use href="#motion" /></svg>Гироскоп
         </button>
         <button hidden data-mode="hybrid" aria-pressed="false">
           <svg><use href="#hybrid" /></svg>Гибрид
@@ -140,10 +141,13 @@
       </section>
       <section id="about" hidden>
         <p>
-          OFFSCREEN 0.3 превращает экран в окно. Смещайтесь в сторону и смотрите, как дальняя стена
-          открывается за колоннами.
+          OFFSCREEN 0.4 превращает экран в проём шахты. Смещайтесь в сторону, чтобы заглянуть за её края.
         </p>
-        <h2>Калибровка</h2>
+        <h2>Гироскоп</h2>
+        <p>Держите телефон под удобным углом и нажмите «Включить гироскоп». Разрешите доступ к движению.
+          Наклоняйте телефон в любую сторону. Камера в этом режиме выключена.
+          Чтобы задать новый центр, коснитесь экрана и нажмите <svg><use href="#target" /></svg>.</p>
+        <h2>Калибровка камеры</h2>
         <p>
           В настройках укажите расстояние до глаз и ширину окна в сантиметрах. На телефоне измерьте
           короткую сторону экрана. Укажите межзрачковое расстояние, если оно известно. Включите камеру и
@@ -156,12 +160,12 @@
           <b>Голова</b> отслеживает положение глаз. Видео обрабатывается на устройстве. После потери лица
           вид плавно вернётся в центр.
         </p>
-        <p id="motionHelp" hidden>
-          <b>Наклон</b> имитирует смещение при поворотах телефона. <b>Гибрид</b> добавляет к камере
+        <p id="hybridHelp" hidden>
+          <b>Гибрид</b> добавляет к камере
           быструю реакцию датчика.
         </p>
         <p>
-          Без камеры тяните сцену мышью или пальцем. Колесо и щипок меняют расстояние. Для сравнения
+          Во вкладке «Голова» до запуска камеры тяните сцену мышью или пальцем. Колесо и щипок меняют расстояние. Для сравнения
           включите статику.
         </p>
         <h2>Ощущение глубины</h2>
@@ -189,7 +193,7 @@
         worker.addEventListener(
           'controllerchange',
           () => {
-            if (previous && !document.getElementById('feed').srcObject) location.reload()
+            if (previous && !document.getElementById('activate').classList.contains('active')) location.reload()
           },
           { once: true },
         )

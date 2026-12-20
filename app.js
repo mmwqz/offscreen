@@ -1,12 +1,12 @@
 import { makeRoom } from './room.js'
 import { camera, motion } from './tracking.js'
-import { EyeTracker, softLimit, clamp, tilt, Calibration, canUseMotion } from './geometry.js'
+import { EyeTracker, softLimit, clamp, tilt, Calibration, isHandheld, gyroPosition } from './geometry.js'
 const $ = (id) => document.getElementById(id)
 const stage = $('stage'),
   button = $('activate'),
   panel = $('panel')
 let room,
-  mode = 'head',
+  mode = location.hash === '#gyro' ? 'motion' : 'head',
   phase = 'idle',
   session = 0,
   timer,
@@ -26,14 +26,11 @@ let manual = zero(),
   inertia = zero()
 const tracker = new EyeTracker()
 let resumeAt = 0
-const touch = !canUseMotion(navigator, matchMedia('(pointer:coarse)').matches)
-const motionEnabled =
-  !touch && !matchMedia('(max-width: 590px), (max-height: 480px) and (max-width: 980px)').matches
-for (const element of document.querySelectorAll(
-  '[data-mode="motion"], [data-mode="hybrid"], #motionHelp',
-)) {
-  if (motionEnabled) element.hidden = false
-  else element.remove()
+const touch = isHandheld(navigator, matchMedia('(pointer:coarse)').matches)
+const mobile = touch || matchMedia('(max-width: 590px), (max-height: 480px) and (max-width: 980px)').matches
+for (const element of document.querySelectorAll('[data-mode="hybrid"], #hybridHelp')) {
+  if (mobile) element.remove()
+  else element.hidden = false
 }
 const calibration = new Calibration()
 const defaults = {
@@ -58,7 +55,7 @@ const sliders = [
   ['ipd', 'Межзрачковое расстояние', ' мм', 48, 80, 1],
   ['smooth', 'Сглаживание', '%', 0, 100, 1],
   ['sensitivity', 'Чувствительность', '%', 25, 100, 1],
-  ...(motionEnabled ? [['gain', 'Влияние наклона', '%', 0, 100, 1]] : []),
+  ['gain', 'Чувствительность гироскопа', '%', 0, 100, 1],
 ]
 for (const [id, title, unit, min, max, step] of sliders) {
   $('sliders').insertAdjacentHTML(
@@ -116,7 +113,9 @@ $('quality').onchange = () => {
   refresh()
 }
 $('reset').onclick = () => {
-  settings = { ...defaults }
+  if (mode === 'motion') {
+    for (const id of ['gain', 'quality', 'debug']) settings[id] = defaults[id]
+  } else settings = { ...defaults }
   refresh()
   calibrate()
 }
@@ -144,16 +143,21 @@ function resize() {
   $('ruler').style.width = pixels * length + 'px'
   $('rulerText').textContent =
     'Подстройте ширину так, чтобы отрезок по линейке был ровно ' + length + ' см.'
-  room?.resize(w, h, cm, settings.quality)
+  room?.resize(w, h, cm, settings.quality, settings.distance)
   lastDraw = null
 }
 addEventListener('resize', resize)
-addEventListener('orientationchange', () =>
-  setTimeout(() => {
+let rotateTimer
+function rotate() {
+  clearTimeout(rotateTimer)
+  rotateTimer = setTimeout(() => {
     resize()
-    calibrate()
-  }, 400),
-)
+    if (phase === 'running') calibrate()
+    else manual = zero()
+  }, 350)
+}
+addEventListener('orientationchange', rotate)
+screen.orientation?.addEventListener?.('change', rotate)
 
 let hideTimer
 function showUI() {
@@ -190,6 +194,7 @@ function calibrate() {
   $('reticle').hidden = !capture
   $('reticle').style.setProperty('--arc', '0deg')
   if (capture) message(calibration.help, 0)
+  else if (mode === 'motion' && phase === 'running') message('Центр задан. Слегка наклоните телефон.', 1900)
   else message('Вид по центру', 1200)
 }
 $('center').onclick = calibrate
@@ -266,12 +271,11 @@ function onFace(m, t) {
   if (tracker.push(m, base, settings, t)) lastFace = performance.now()
 }
 const cam = camera($('feed'), onFace, fail)
-const sensor =
-  motionEnabled &&
-  motion((a) => {
-    basis = a
-    normal ??= a[2]
-  })
+const sensor = motion((a) => {
+  basis = a
+  normal ??= a[2]
+  if (mode === 'motion') reads++
+})
 function sync() {
   document
     .querySelectorAll('[data-mode]')
@@ -287,15 +291,26 @@ function sync() {
       ? 'Отменить'
       : busy
         ? 'Остановить'
-        : { head: 'Включить камеру', motion: 'Включить наклон', hybrid: 'Включить гибрид' }[mode] || ''
-  $('center').hidden = mode === 'static'
-  $('hint').hidden = mode === 'static' || busy
-  stage.classList.toggle('locked', mode === 'static' || busy)
+        : { head: 'Включить камеру', motion: 'Включить гироскоп', hybrid: 'Включить гибрид' }[mode] || ''
+  const gyro = mode === 'motion'
+  $('center').hidden = mode === 'static' || (gyro && phase !== 'running')
+  $('hint').hidden = !allowed()
+  stage.classList.toggle('locked', !allowed())
+  for (const [id] of sliders) {
+    const hide = id === 'gain' ? !gyro && mode !== 'hybrid' : gyro
+    $(id).hidden = hide
+    $(id).previousElementSibling.hidden = hide
+  }
+  document.querySelector('.guide').hidden = gyro
+  $('ambient').parentElement.hidden = gyro
+  $('gyroHint').hidden = !gyro || busy
 }
 function stop() {
   ++session
   cam.stop()
-  if (sensor) sensor.stop()
+  sensor.stop()
+  fingers.clear()
+  reads = 0
   clearTimeout(hideTimer)
   document.body.classList.remove('clear')
   $('reticle').hidden = true
@@ -321,7 +336,7 @@ async function start() {
   message(mode === 'motion' ? 'Ожидание данных о наклоне…' : 'Запуск трекинга…', 0)
   // Both permission requests originate in this click, as required on iOS.
   const tasks = []
-  if (sensor && mode !== 'head') tasks.push(sensor.start())
+  if (mode !== 'head') tasks.push(sensor.start())
   if (mode !== 'motion') tasks.push(cam.start())
   try {
     await Promise.all(tasks)
@@ -334,15 +349,22 @@ async function start() {
   }
 }
 button.onclick = () => (phase === 'idle' ? start() : stop())
-for (const b of document.querySelectorAll('[data-mode]'))
+function selectMode(next) {
+  if (mode === next) return
+  stop()
+  mode = next
+  sync()
+  if (mode === 'hybrid') message('Понадобится доступ к камере и датчикам движения.')
+}
+for (const b of document.querySelectorAll('[data-mode]')) {
   b.onclick = () => {
-    if (mode === b.dataset.mode) return
-    stop()
-    mode = b.dataset.mode
-    sync()
-    if (mode === 'motion') message('Включите управление наклоном устройства.')
-    if (mode === 'hybrid') message('Понадобится доступ к камере и датчикам движения.')
+    selectMode(b.dataset.mode)
+    const url = new URL(location.href)
+    url.hash = mode === 'motion' ? 'gyro' : ''
+    if (url.href !== location.href) history.replaceState(null, '', url)
   }
+}
+addEventListener('hashchange', () => selectMode(location.hash === '#gyro' ? 'motion' : 'head'))
 document.addEventListener('visibilitychange', () => {
   if (document.hidden && phase !== 'idle') stop()
 })
@@ -391,7 +413,7 @@ function gesture() {
   return { x: (p.x + q.x) / 2, y: (p.y + q.y) / 2, d: Math.hypot(p.x - q.x, p.y - q.y) }
 }
 function allowed() {
-  return mode !== 'static' && phase === 'idle'
+  return (mode === 'head' || mode === 'hybrid') && phase === 'idle'
 }
 stage.onpointerdown = (e) => {
   if (!allowed()) return
@@ -447,17 +469,11 @@ function tick(t) {
       }
     : zero()
   if (phase === 'running') {
-    const turn =
-      basis && normal
-        ? tilt(
-            basis,
-            normal,
-            -(screen.orientation?.angle ?? window.orientation ?? 0),
-            (settings.distance * settings.gain) / 100,
-          )
-        : zero()
-    if (mode === 'motion') target = turn
-    else {
+    const angle = screen.orientation?.angle ?? window.orientation ?? 0
+    if (mode === 'motion') {
+      const { w, h, cm } = size()
+      if (basis && normal) target = gyroPosition(basis, normal, angle, cm, (cm * h) / w, settings.gain)
+    } else {
       if (base && t - lastFace > 550 && !lost) {
         lost = true
         showUI()
@@ -465,7 +481,8 @@ function tick(t) {
       }
       if (!lost && base) {
         target = tracker.position(t, settings.sensitivity / 100)
-        if (mode === 'hybrid') {
+        if (mode === 'hybrid' && basis && normal) {
+          const turn = tilt(basis, normal, -angle, (settings.distance * settings.gain) / 100)
           // High-pass tilt only. The camera already sees sustained relative displacement.
           for (const k of ['x', 'y']) {
             inertia[k] += (turn[k] - inertia[k]) * (1 - Math.exp(-dt / 0.135))
@@ -484,11 +501,13 @@ function tick(t) {
     ? 0.235
     : phase !== 'running'
       ? 0.092
-      : !base && mode !== 'motion'
-        ? 0.12
-        : t - resumeAt < 210
-          ? 0.078
-          : 0.021
+      : mode === 'motion'
+        ? 0.048
+        : !base
+          ? 0.12
+          : t - resumeAt < 210
+            ? 0.078
+            : 0.021
   const mix = 1 - Math.exp(-dt / easing)
   for (const k of ['x', 'y', 'z']) view[k] += (target[k] - view[k]) * mix
   const eye = { x: view.x, y: view.y, z: settings.distance + view.z }
@@ -504,7 +523,7 @@ function tick(t) {
         (room?.name || '…') +
         ' · ' +
         hz(frames) +
-        ' Гц · Камера ' +
+        (mode === 'motion' ? ' Гц · Гироскоп ' : ' Гц · Камера ') +
         hz(reads) +
         ' Гц\n' +
         ['x', 'y', 'z'].map((k) => k.toUpperCase() + ' ' + eye[k].toFixed(1)).join('  ') +
@@ -520,10 +539,10 @@ makeRoom(stage)
   .then((r) => {
     room = r
     resize()
-    if ($('message').textContent === 'Загрузка комнаты…') message('')
+    if ($('message').textContent === 'Загрузка сцены…') message('')
     requestAnimationFrame(tick)
   })
   .catch((e) => {
     console.error(e)
-    message('Не удалось открыть комнату. Запустите сайт через локальный сервер.', 0)
+    message('Не удалось открыть сцену. Запустите сайт через локальный сервер.', 0)
   })

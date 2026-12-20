@@ -185,7 +185,7 @@ export function motion(onAxes) {
   async function start() {
     stop()
     const token = run
-    if (!orientation || !isSecureContext) throw Error('Для наклона нужен телефон с датчиками и HTTPS.')
+    if (!orientation || !isSecureContext) throw Error('Откройте ссылку по HTTPS на телефоне с гироскопом.')
     if (typeof orientation.requestPermission === 'function') {
       try {
         if ((await orientation.requestPermission()) !== 'granted') throw Error()
@@ -202,7 +202,7 @@ export function motion(onAxes) {
       }
       const timer = setTimeout(() => {
         abort()
-        reject(Error('Нет данных о наклоне. Попробуйте на телефоне с датчиками.'))
+        reject(Error('Нет данных о наклоне. Откройте сайт в браузере телефона и разрешите доступ к движению.'))
       }, 3500)
       abort = () => {
         removeEventListener('deviceorientation', first)

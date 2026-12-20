@@ -1,5 +1,5 @@
 const prefix = 'offscreen-' + self.registration.scope + '-'
-const version = prefix + '0.3.2'
+const version = prefix + '0.4.1'
 const files = [
   './',
   './index.html',
@@ -7,7 +7,6 @@ const files = [
   './app.js',
   './geometry.js',
   './room.js',
-  './reflection.js',
   './tracking.js',
   './manifest.webmanifest',
   './icon-180.png',
@@ -20,15 +19,10 @@ const files = [
   './vendor/face_landmark_68_tiny_model-weights_manifest.json',
   './vendor/face.task',
   './vendor/vision_bundle.mjs',
-  './vendor/three.module.min.js',
-  './vendor/three.core.min.js',
   './vendor/vision_wasm_internal.js',
   './vendor/vision_wasm_internal.wasm',
   './vendor/vision_wasm_nosimd_internal.js',
   './vendor/vision_wasm_nosimd_internal.wasm',
-  './room/geometry.json',
-  ...Array.from({ length: 13 }, (_, i) => './room/' + i + '.jpg'),
-  ...Array.from({ length: 13 }, (_, i) => './room/p' + i + '.jpg'),
 ]
 self.addEventListener('install', (event) =>
   event.waitUntil(
