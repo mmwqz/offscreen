@@ -140,14 +140,15 @@
       </section>
       <section id="about" hidden>
         <p>
-          OFFSCREEN 0.2 превращает экран в окно. Смещайтесь в сторону и смотрите, как дальняя стена
+          OFFSCREEN 0.3 превращает экран в окно. Смещайтесь в сторону и смотрите, как дальняя стена
           открывается за колоннами.
         </p>
         <h2>Калибровка</h2>
         <p>
           В настройках укажите расстояние до глаз и ширину окна в сантиметрах. На телефоне измерьте
-          короткую сторону экрана. Сядьте по центру и включите камеру. Смотрите на точку, пока не
-          заполнится кольцо. Коснитесь экрана, чтобы вернуть кнопки. Для повторной калибровки нажмите
+          короткую сторону экрана. Укажите межзрачковое расстояние, если оно известно. Включите камеру и
+          смотрите на точку, пока не заполнится кольцо. Камера проверит устойчивость положения глаз и
+          подстроит сглаживание. Коснитесь экрана, чтобы вернуть кнопки. Для повторной калибровки нажмите
           <svg><use href="#target" /></svg>.
         </p>
         <h2>Режимы</h2>
@@ -178,6 +179,32 @@
       </section>
     </dialog>
     <video id="feed" autoplay playsinline muted></video>
+    <script>
+      // Allow the offline package to repair itself even if a cached module fails.
+      const offline = document.getElementById('offline')
+      offline.textContent = 'Офлайн-копия пока не готова.'
+      if ('serviceWorker' in navigator && isSecureContext) {
+        const worker = navigator.serviceWorker
+        const previous = worker.controller
+        worker.addEventListener(
+          'controllerchange',
+          () => {
+            if (previous && !document.getElementById('feed').srcObject) location.reload()
+          },
+          { once: true },
+        )
+        worker
+          .register('./sw.js', { updateViaCache: 'none' })
+          .then((reg) => {
+            reg.update().catch(() => {})
+            return worker.ready
+          })
+          .then(() => {
+            offline.textContent = 'Файлы для работы офлайн сохранены.'
+          })
+          .catch(() => {})
+      }
+    </script>
     <script type="module" src="app.js"></script>
   </body>
 </html>

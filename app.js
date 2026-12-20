@@ -1,15 +1,6 @@
 import { makeRoom } from './room.js'
 import { camera, motion } from './tracking.js'
-import {
-  Filter,
-  clamp,
-  relative,
-  tilt,
-  Calibration,
-  robustPose,
-  soften,
-  canUseMotion,
-} from './geometry.js'
+import { EyeTracker, softLimit, clamp, tilt, Calibration, canUseMotion } from './geometry.js'
 const $ = (id) => document.getElementById(id)
 const stage = $('stage'),
   button = $('activate'),
@@ -19,24 +10,22 @@ let room,
   phase = 'idle',
   session = 0,
   timer,
-  face,
   base,
   normal,
   basis,
   lastFace = 0,
   lost = false
-let historyFrames = [],
-  lastTick = performance.now(),
+let lastTick = performance.now(),
   lastDraw,
   frames = 0,
   reads = 0,
   statsTime = lastTick
 const zero = () => ({ x: 0, y: 0, z: 0 })
-let head = zero(),
-  manual = zero(),
+let manual = zero(),
   view = zero(),
   inertia = zero()
-const filters = [new Filter(), new Filter(), new Filter()]
+const tracker = new EyeTracker()
+let resumeAt = 0
 const touch = !canUseMotion(navigator, matchMedia('(pointer:coarse)').matches)
 const motionEnabled =
   !touch && !matchMedia('(max-width: 590px), (max-height: 480px) and (max-width: 980px)').matches
@@ -65,7 +54,7 @@ try {
 } catch {}
 const sliders = [
   ['cm', touch ? 'Короткая сторона экрана' : 'Ширина окна', ' см', 4, 90, 0.1],
-  ['distance', 'До глаз', ' см', 18, 120, 1],
+  ['distance', 'До глаз при калибровке', ' см', 18, 120, 1],
   ['ipd', 'Межзрачковое расстояние', ' мм', 48, 80, 1],
   ['smooth', 'Сглаживание', '%', 0, 100, 1],
   ['sensitivity', 'Чувствительность', '%', 25, 100, 1],
@@ -189,16 +178,13 @@ panel.addEventListener('close', () => {
 })
 function calibrate() {
   base = null
-  historyFrames = []
   calibration.reset()
-  face = null
   normal = basis?.[2]
   manual = zero()
-  head = zero()
   inertia = zero()
   lastFace = performance.now()
   lost = false
-  filters.forEach((f) => f.reset())
+  tracker.reset()
   showUI()
   const capture = phase === 'running' && mode !== 'motion'
   $('reticle').hidden = !capture
@@ -242,7 +228,7 @@ function onFace(m, t) {
   if (phase !== 'running') return
   adaptLight(t)
   if (m && base && m.ratio !== base.ratio) calibrate()
-  if (m) lastFace = performance.now()
+  if (m && (m.yaw > 0.86 || m.level > 0.8)) m = null
   if (!base) {
     if (panel.open) {
       calibration.reset()
@@ -255,6 +241,7 @@ function onFace(m, t) {
         message(calibration.help, 0)
       return
     }
+    resumeAt = performance.now()
     $('reticle').hidden = true
     normal = basis?.[2]
     inertia = zero()
@@ -269,22 +256,14 @@ function onFace(m, t) {
   if (!m) return
   if (lost) {
     lost = false
-    historyFrames = []
-    filters.forEach((f) => f.reset())
+    resumeAt = performance.now()
+    tracker.reset()
     inertia = zero()
     normal = basis?.[2]
     message('Лицо в кадре', 1300)
     showUI()
   }
-  historyFrames.push(m)
-  if (historyFrames.length > 3) historyFrames.shift()
-  face = robustPose(historyFrames)
-  const value = relative(face, base, settings.distance, settings.ipd)
-  ;['x', 'y', 'z'].forEach((k, i) => {
-    const smoothing = clamp(settings.smooth / 100 + (i === 2 ? 0.12 : 0), 0, 1)
-    const v = filters[i].update(value[k], t, smoothing)
-    head[k] = (soften(v, i === 2 ? 0.65 : 0.12) * settings.sensitivity) / 100
-  })
+  if (tracker.push(m, base, settings, t)) lastFace = performance.now()
 }
 const cam = camera($('feed'), onFace, fail)
 const sensor =
@@ -323,13 +302,11 @@ function stop() {
   $('light').style.opacity = '0'
   sampler.clearRect(0, 0, 12, 8)
   phase = 'idle'
-  normal = basis = face = base = null
-  historyFrames = []
+  normal = basis = base = null
   lost = false
-  head = zero()
   inertia = zero()
   manual = zero()
-  filters.forEach((f) => f.reset())
+  tracker.reset()
   message('')
   sync()
 }
@@ -487,7 +464,7 @@ function tick(t) {
         message('Лицо вне кадра. Посмотрите на камеру.', 0)
       }
       if (!lost && base) {
-        target = { ...head }
+        target = tracker.position(t, settings.sensitivity / 100)
         if (mode === 'hybrid') {
           // High-pass tilt only. The camera already sees sustained relative displacement.
           for (const k of ['x', 'y']) {
@@ -498,8 +475,21 @@ function tick(t) {
       }
     }
   }
-  limit(target)
-  const mix = 1 - Math.exp(-dt / (lost ? 0.22 : phase === 'running' ? 0.042 : 0.092))
+  if (phase === 'running' && mode !== 'motion' && base) {
+    const { w, h, cm } = size()
+    target.x = softLimit(target.x, cm)
+    target.y = softLimit(target.y, (cm * h) / w)
+  } else limit(target)
+  const easing = lost
+    ? 0.235
+    : phase !== 'running'
+      ? 0.092
+      : !base && mode !== 'motion'
+        ? 0.12
+        : t - resumeAt < 210
+          ? 0.078
+          : 0.021
+  const mix = 1 - Math.exp(-dt / easing)
   for (const k of ['x', 'y', 'z']) view[k] += (target[k] - view[k]) * mix
   const eye = { x: view.x, y: view.y, z: settings.distance + view.z }
   if (room && (!lastDraw || ['x', 'y', 'z'].some((k) => Math.abs(eye[k] - lastDraw[k]) > 0.002))) {
@@ -537,11 +527,3 @@ makeRoom(stage)
     console.error(e)
     message('Не удалось открыть комнату. Запустите сайт через локальный сервер.', 0)
   })
-$('offline').textContent = 'Офлайн-копия пока не готова.'
-if ('serviceWorker' in navigator && isSecureContext) {
-  navigator.serviceWorker
-    .register('./sw.js', { updateViaCache: 'none' })
-    .then(() => navigator.serviceWorker.ready)
-    .then(() => ($('offline').textContent = 'Файлы для работы офлайн сохранены.'))
-    .catch(() => {})
-}

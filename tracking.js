@@ -20,7 +20,20 @@ async function softwareDetector() {
       y: points[i].y / video.videoHeight,
       z: 0,
     })
-    return { 33: normalized(36), 133: normalized(39), 362: normalized(42), 263: normalized(45) }
+    return {
+      127: normalized(0),
+      356: normalized(16),
+      234: normalized(1),
+      454: normalized(15),
+      93: normalized(2),
+      323: normalized(14),
+      168: normalized(27),
+      2: normalized(33),
+      33: normalized(36),
+      133: normalized(39),
+      362: normalized(42),
+      263: normalized(45),
+    }
   }
 }
 async function loadDetector() {
@@ -60,10 +73,13 @@ async function mediapipe() {
 export function camera(video, onFace, onFailure) {
   let stream,
     run = 0,
-    timer
+    timer,
+    frameId
   function stop() {
     ++run
     clearTimeout(timer)
+    if (frameId !== undefined) video.cancelVideoFrameCallback?.(frameId)
+    frameId = undefined
     stream?.getTracks().forEach((t) => t.stop())
     video.srcObject = null
     stream = null
@@ -78,8 +94,8 @@ export function camera(video, onFace, onFailure) {
       source = await getStream({
         video: {
           facingMode: 'user',
-          width: { ideal: 640 },
-          height: { ideal: 480 },
+          width: { ideal: 960 },
+          height: { ideal: 720 },
           frameRate: { ideal: 30 },
         },
         audio: false,
@@ -125,7 +141,21 @@ export function camera(video, onFace, onFailure) {
             return
           }
         }
-        timer = setTimeout(read, Math.max(5, 32 - (performance.now() - now)))
+        if (token !== run) return
+        if (video.requestVideoFrameCallback) {
+          // Exactly one outstanding callback. The timeout covers Safari
+          // temporarily withholding presentation callbacks on hidden video.
+          let used = false
+          const next = () => {
+            if (used || token !== run) return
+            used = true
+            clearTimeout(timer)
+            video.cancelVideoFrameCallback?.(frameId)
+            read()
+          }
+          frameId = video.requestVideoFrameCallback(next)
+          timer = setTimeout(next, 125)
+        } else timer = setTimeout(read, Math.max(4, 28 - (performance.now() - now)))
       }
       read()
     } catch (error) {

@@ -1,3 +1,4 @@
+import { floorLight } from './reflection.js'
 import * as T from './vendor/three.module.min.js'
 import { frustum, dimensions, entrance } from './geometry.js'
 
@@ -66,13 +67,18 @@ export async function makeRoom(stage) {
   let textures = await surfaces(tall),
     aspect = 0
   faces.forEach((f, i) => (f.image = textures[i]))
-  const engine = gl ? webgl(canvas, gl, faces) : software(canvas, faces)
+  const light = floorLight()
+  const sheen = { ...faces[0], image: light.image, reflection: true, opacity: 0 }
+  const engine = gl ? webgl(canvas, gl, [...faces, sheen]) : software(canvas, faces, sheen)
   stage.append(canvas)
   let d, lastEye
   function apply() {
     faces[2].image = stencil(textures[2], aspect)
     engine.refresh?.()
-    if (lastEye) engine.draw(lastEye, d)
+    if (lastEye) {
+      sheen.opacity = light.draw(lastEye, d, tall)
+      engine.draw(lastEye, d)
+    }
   }
   async function switchTextures() {
     if (pending || portrait() === tall) return
@@ -106,6 +112,7 @@ export async function makeRoom(stage) {
     },
     draw(eye) {
       lastEye = eye
+      sheen.opacity = light.draw(eye, d, tall)
       engine.draw(eye, d)
     },
     name: gl ? 'WebGL 2' : 'Canvas 2D',
@@ -127,9 +134,23 @@ function webgl(canvas, context, faces) {
     geom.setAttribute('uv', new T.Float32BufferAttribute([0, 1, 1, 1, 0, 0, 1, 0], 2))
     const map = new T.Texture(f.image)
     map.colorSpace = T.SRGBColorSpace
+    if (f.reflection) {
+      map.generateMipmaps = false
+      map.minFilter = T.LinearFilter
+    }
     map.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy())
     map.needsUpdate = true
-    room.add(new T.Mesh(geom, new T.MeshBasicMaterial({ map, side: T.DoubleSide })))
+    const material = new T.MeshBasicMaterial({ map, side: T.DoubleSide })
+    if (f.reflection) {
+      material.transparent = true
+      material.depthWrite = false
+      material.blending = T.AdditiveBlending
+      material.forceSinglePass = true
+      material.polygonOffset = true
+      material.polygonOffsetFactor = -1
+      material.polygonOffsetUnits = -1
+    }
+    room.add(new T.Mesh(geom, material))
   }
   return {
     refresh() {
@@ -151,13 +172,16 @@ function webgl(canvas, context, faces) {
       camera.position.set(eye.x, eye.y, eye.z)
       camera.projectionMatrix.makePerspective(...frustum(eye, d.width, d.height))
       camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert()
+      const sheen = room.children.at(-1).material
+      sheen.map.needsUpdate = true
+      sheen.opacity = faces.at(-1).opacity * 0.6
       renderer.render(scene, camera)
     },
   }
 }
 // Software projection for browsers with hardware acceleration disabled.
 // Each axis-aligned wall is drawn in strips of constant depth.
-function software(canvas, faces) {
+function software(canvas, faces, sheen) {
   const c = canvas.getContext('2d', { alpha: false })
   return {
     resize(w, h, d, q) {
@@ -174,14 +198,20 @@ function software(canvas, faces) {
         const f = e.z / (e.z + (z - entrance) * d.depth)
         return [w / 2 + k * (e.x + (x * d.sx - e.x) * f), h / 2 - k * (e.y + (y * d.sy - e.y) * f)]
       }
+      c.globalAlpha = 1
+      c.globalCompositeOperation = 'source-over'
       c.fillStyle = '#262626'
       c.fillRect(0, 0, w, h)
-      for (const { o, u, v, n, image } of [
-        ...faces.slice(0, 5),
+      for (const { o, u, v, n, image, reflection } of [
+        faces[0],
+        sheen,
+        ...faces.slice(1, 5),
         ...faces.slice(9),
         ...faces.slice(5, 9),
       ]) {
         if (n.reduce((a, t, i) => a + t * (eye[i] - o[i]), 0) <= 0) continue
+        c.globalAlpha = reflection ? sheen.opacity : 1
+        c.globalCompositeOperation = reflection ? 'screen' : 'source-over'
         const at = (s, t) => project(o.map((x, i) => x + u[i] * s + v[i] * t))
         const [x, y] = at(0, 0),
           [a, b] = at(1, 1)
@@ -207,7 +237,7 @@ function software(canvas, faces) {
               l,
               Math.floor(top),
               r - l,
-              Math.sign(b - y) * 2,
+              Math.sign(b - y) * (reflection ? 1 : 2),
             )
           } else {
             const [left, top] = at(t, 0),
