@@ -1,5 +1,5 @@
 const prefix = 'offscreen-' + self.registration.scope + '-'
-const version = prefix + '0.6.0'
+const version = prefix + '0.7.0'
 const files = [
   './',
   './index.html',
@@ -7,6 +7,8 @@ const files = [
   './app.js',
   './geometry.js',
   './room.js',
+  './landscape.webp',
+  './portrait.webp',
   './tracking.js',
   './manifest.webmanifest',
   './icon-180.png',
